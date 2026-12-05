@@ -2,7 +2,7 @@
 
 Status: Phase 1 implements strict Pydantic/Dart models, shared fixtures, TLS
 pairing, and `/ws/device` echo. Voice/tools below specify later phases. See
-[Phase 1 implementation and test report](phase-1.md). The legacy
+[shared protocol fixtures](fixtures/device-v1). The legacy
 `/ws/chat/{chat_id}` contract remains separate. Normative terms MUST/SHOULD apply
 to the new endpoint only. Version: integer `v: 1`.
 
