@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "tool_request",
+  "payload": {
+    "tool_call_id": "tool-manage_planner",
+    "name": "manage_planner",
+    "arguments": {
+      "command": "Add lunch tomorrow at noon",
+      "operation": "manage"
+    },
+    "expires_at": "2026-11-14T12:02:00Z"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

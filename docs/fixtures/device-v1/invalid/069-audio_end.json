@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "audio_end",
+  "payload": {
+    "stream_id": 2,
+    "final_seq": -1,
+    "reason": "cancelled"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

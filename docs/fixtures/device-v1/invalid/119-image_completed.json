@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "image_completed",
+  "id": "fixture-26",
+  "payload": {
+    "asset_id": "asset-1",
+    "mime": "image/png",
+    "width": 512,
+    "height": 512,
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

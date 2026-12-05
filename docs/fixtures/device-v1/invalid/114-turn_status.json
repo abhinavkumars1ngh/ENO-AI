@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "turn_status",
+  "payload": {
+    "status": "started",
+    "conversation_id": "conv-1",
+    "model_id": "gemma-2-2b-it-4bit"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

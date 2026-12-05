@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "tool_request",
+  "id": "fixture-30",
+  "payload": {
+    "tool_call_id": "tool-remember",
+    "name": "remember",
+    "arguments": {
+      "fact": "Likes tea",
+      "scope": "personal"
+    },
+    "expires_at": "2026-11-14T12:02:00Z",
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

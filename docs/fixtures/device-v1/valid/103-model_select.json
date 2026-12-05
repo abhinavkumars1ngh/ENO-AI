@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "model_select",
+  "id": "fixture-21",
+  "payload": {
+    "model_id": "gemma-2-2b-it-4bit"
+  },
+  "session_id": "session-1"
+}

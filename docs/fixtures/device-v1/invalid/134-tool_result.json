@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "id": "fixture-31",
+  "payload": {
+    "tool_call_id": "tool-remember",
+    "name": "remember",
+    "status": "ok",
+    "result": {
+      "memory_id": "memory-1"
+    },
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

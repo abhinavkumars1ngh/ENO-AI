@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "auth",
+  "id": "fixture-3",
+  "payload": {
+    "device_id": "device-1",
+    "access_token": "FAKE_FIXTURE_NOT_A_CREDENTIAL",
+    "unexpected": true
+  }
+}

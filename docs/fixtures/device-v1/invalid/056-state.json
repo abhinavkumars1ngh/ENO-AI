@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "state",
+  "id": "fixture-5",
+  "payload": {
+    "state": "idle",
+    "life_state": {
+      "mood": "happy",
+      "energy": 0.8,
+      "activity": "observing"
+    },
+    "unexpected": true
+  },
+  "session_id": "session-1"
+}

@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "id": "fixture-29",
+  "payload": {
+    "tool_call_id": "tool-take_photo",
+    "name": "take_photo",
+    "status": "ok",
+    "result": {
+      "image": {
+        "mime": "image/jpeg",
+        "width": 1,
+        "height": 1,
+        "data_base64": "bm90LWpwZWc="
+      }
+    }
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

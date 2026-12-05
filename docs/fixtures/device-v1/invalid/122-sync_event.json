@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "sync_event",
+  "id": "fixture-27",
+  "payload": {
+    "action": "delta",
+    "conversation_id": "conv-1",
+    "request_id": "turn-1",
+    "role": "assistant",
+    "text": "Hi",
+    "seq": 0,
+    "model_id": "gemma-2-2b-it-4bit",
+    "sender_device_id": "device-1",
+    "asset_ids": [],
+    "unexpected": true
+  },
+  "session_id": "session-1"
+}

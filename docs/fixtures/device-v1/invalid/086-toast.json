@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "toast",
+  "id": "fixture-15",
+  "payload": {
+    "message": "Ready",
+    "level": "info",
+    "unexpected": true
+  },
+  "session_id": "session-1"
+}

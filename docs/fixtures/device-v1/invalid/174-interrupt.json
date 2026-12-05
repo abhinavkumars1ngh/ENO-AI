@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "interrupt",
+  "id": "fixture-14",
+  "payload": {
+    "reason": "barge_in",
+    "ack": 1
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

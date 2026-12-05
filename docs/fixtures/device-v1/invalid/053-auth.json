@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "auth",
+  "id": "fixture-4",
+  "payload": {
+    "device_id": "device-1",
+    "status": "ok",
+    "session_id": "session-1",
+    "unexpected": true
+  },
+  "session_id": "session-1"
+}

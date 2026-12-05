@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "tool_request",
+  "id": "fixture-38",
+  "payload": {
+    "tool_call_id": "tool-read_health",
+    "name": "read_health",
+    "arguments": {
+      "query": "How many steps today?",
+      "scope": "steps"
+    },
+    "expires_at": "2026-11-14T12:02:00Z",
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

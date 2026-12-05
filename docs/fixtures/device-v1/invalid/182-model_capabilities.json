@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "type": "model_capabilities",
+  "id": "fixture-23",
+  "payload": {
+    "active_model": "gemma-2-2b-it-4bit",
+    "stt_model": "whisper-base-mlx",
+    "tts_model": "kokoro-82m-bf16",
+    "vision_available": false,
+    "image_generation_available": false,
+    "stt_available": true,
+    "tts_available": true,
+    "models": [
+      {
+        "id": "gemma-2-2b-it-4bit",
+        "display_name": "Gemma 2 2B IT (4-bit)",
+        "runtime": "mlx-lm",
+        "family": "gemma2",
+        "modality_kind": "llm",
+        "input_modalities": [
+          "text"
+        ],
+        "output_modalities": [
+          "text"
+        ],
+        "context_length": 8192,
+        "streaming": true,
+        "audio_streaming": false,
+        "vision": false,
+        "image_generation": false,
+        "status": "ready",
+        "available": true,
+        "estimated_ram_mb": 1800,
+        "weights_mb": 1493
+      }
+    ]
+  },
+  "session_id": "session-1"
+}

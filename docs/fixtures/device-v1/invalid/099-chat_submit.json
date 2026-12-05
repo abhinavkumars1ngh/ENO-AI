@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "chat_submit",
+  "payload": {
+    "text": "Explain quantum tunneling",
+    "conversation_id": "conv-1",
+    "model_id": "gemma-2-2b-it-4bit",
+    "persona": "Eno",
+    "mode": "Normal",
+    "attachments": [],
+    "want_audio": true,
+    "generate_image": false,
+    "regenerate": false
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

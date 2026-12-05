@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "auth",
+  "payload": {
+    "device_id": "device-1",
+    "status": "ok",
+    "session_id": "session-1"
+  },
+  "session_id": "session-1"
+}

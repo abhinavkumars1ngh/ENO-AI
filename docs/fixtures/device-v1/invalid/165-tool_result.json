@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "payload": {
+    "tool_call_id": "tool-manage_planner",
+    "name": "manage_planner",
+    "status": "ok",
+    "result": {
+      "authorized": true,
+      "summary": "Saved \u2018Lunch\u2019 for tomorrow 12:00 PM \u2013 1:00 PM."
+    }
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

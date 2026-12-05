@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "tool_request",
+  "id": "fixture-36",
+  "payload": {
+    "tool_call_id": "tool-set_reminder",
+    "name": "set_reminder",
+    "arguments": {
+      "title": "Tea",
+      "at": "2026-11-14T17:00:00+05:30",
+      "timezone": "Asia/Kolkata"
+    },
+    "expires_at": "2026-11-14T12:02:00Z"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

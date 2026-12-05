@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "conversation_subscribe",
+  "payload": {
+    "conversation_id": "conv-1"
+  },
+  "session_id": "session-1"
+}

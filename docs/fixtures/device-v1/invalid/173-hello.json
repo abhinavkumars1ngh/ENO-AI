@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "hello",
+  "id": "fixture-1",
+  "payload": {
+    "protocol_versions": [
+      true
+    ],
+    "platform": "ios",
+    "capabilities": [
+      "echo",
+      "text_chat",
+      "audio_pcm"
+    ]
+  }
+}

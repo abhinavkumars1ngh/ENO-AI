@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "tool_request",
+  "payload": {
+    "tool_call_id": "tool-forget",
+    "name": "forget",
+    "arguments": {
+      "memory_id": "memory-1"
+    },
+    "expires_at": "2026-11-14T12:02:00Z"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

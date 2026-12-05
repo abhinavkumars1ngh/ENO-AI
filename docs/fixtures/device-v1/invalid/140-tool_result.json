@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "id": "fixture-33",
+  "payload": {
+    "tool_call_id": "tool-forget",
+    "name": "forget",
+    "status": "ok",
+    "result": {
+      "deleted": true
+    },
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

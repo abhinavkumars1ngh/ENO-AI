@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "hello",
+  "id": "fixture-2",
+  "payload": {
+    "protocol_versions": [
+      1
+    ],
+    "platform": "macos",
+    "capabilities": [
+      "echo",
+      "text_chat",
+      "audio_pcm",
+      "model_discovery"
+    ],
+    "server_id": "server-1"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "id": "fixture-42",
+  "payload": {
+    "tool_call_id": "cancel-photo",
+    "name": "take_photo",
+    "status": "cancelled",
+    "result": {},
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

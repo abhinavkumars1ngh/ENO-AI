@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "toast",
+  "payload": {
+    "message": "Ready",
+    "level": "info"
+  },
+  "session_id": "session-1"
+}

@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "tool_result",
+  "id": "fixture-37",
+  "payload": {
+    "tool_call_id": "tool-set_reminder",
+    "name": "set_reminder",
+    "status": "ok",
+    "result": {
+      "notification_id": "n-1",
+      "scheduled_at": "2026-11-14T11:30:00Z"
+    },
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

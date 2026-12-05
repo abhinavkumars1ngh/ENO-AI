@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "assistant_text_delta",
+  "payload": {
+    "text": "hello",
+    "seq": 0,
+    "final": false
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

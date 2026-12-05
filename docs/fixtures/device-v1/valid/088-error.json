@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "error",
+  "id": "fixture-16",
+  "payload": {
+    "code": "invalid_message",
+    "message": "Invalid message",
+    "retryable": false
+  },
+  "session_id": "session-1"
+}

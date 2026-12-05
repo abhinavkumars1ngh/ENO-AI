@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "audio_start",
+  "id": "fixture-7",
+  "payload": {
+    "stream_id": 2,
+    "encoding": "pcm_s16le",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_ms": 40
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "transcript",
+  "id": "fixture-11",
+  "payload": {
+    "text": "hello world",
+    "final": true,
+    "unexpected": true
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

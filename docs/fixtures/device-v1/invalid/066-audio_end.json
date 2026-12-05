@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "audio_end",
+  "payload": {
+    "stream_id": 1,
+    "final_seq": 0,
+    "reason": "complete"
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}

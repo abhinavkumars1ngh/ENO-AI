@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "ping",
+  "payload": {
+    "nonce": "ping-1"
+  },
+  "session_id": "session-1"
+}

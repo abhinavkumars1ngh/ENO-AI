@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "image_progress",
+  "payload": {
+    "progress": 0.5,
+    "step": 4,
+    "total_steps": 8
+  },
+  "session_id": "session-1",
+  "turn_id": "turn-1"
+}
