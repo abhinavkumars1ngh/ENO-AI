@@ -1,0 +1,1642 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'cloud.dart';
+import 'camera_sheet.dart';
+import 'generated_reply.dart';
+import 'google_models.dart';
+import 'conversation_views.dart';
+import 'inference_provider.dart';
+import 'local_settings.dart';
+
+const _personas = ['Eno', 'Lewis', 'Lucy', 'Lewis Hinglish', 'Lucy Hinglish'];
+const _modes = ['Normal', 'Academic'];
+typedef _SettingsResult = ({
+  CloudProvider provider,
+  String key,
+  String model,
+  String persona,
+  String mode,
+  bool spoken,
+});
+
+final _imageGenIntent = RegExp(
+  r'\b(?:generate|draw|create|paint|render)\s+(?:an?\s+)?(?:image|picture|illustration|artwork|pixel[- ]art)\b',
+  caseSensitive: false,
+);
+
+class CloudHome extends StatefulWidget {
+  final PhotoSession Function() createPhotoSession;
+  final CloudTurn Function() createTurn;
+  final LocalInferenceController? localController;
+
+  const CloudHome({
+    super.key,
+    this.createTurn = CloudTurn.new,
+    this.createPhotoSession = DevicePhotoSession.new,
+    this.localController,
+  });
+
+  @override
+  State<CloudHome> createState() => _CloudHomeState();
+}
+
+class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
+  static const storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.unlocked_this_device,
+    ),
+  );
+  static const settingsKey = 'eno.cloud.v1';
+  final input = TextEditingController();
+  final scroll = ScrollController();
+  final speech = SpeechToText();
+  final voice = FlutterTts();
+  final history = <ChatLine>[];
+  final timings = TurnTimings();
+
+  late final LocalInferenceController local;
+  bool _ownsLocalController = false;
+  InferenceMode activeMode = InferenceMode.cloud;
+
+  bool speakChatReplies = false;
+  bool voiceView = true;
+  CloudProvider provider = CloudProvider.modeluxai;
+  String keyValue = '',
+      model = '',
+      persona = 'Eno',
+      mode = 'Normal',
+      status = '';
+  bool ready = false, listening = false, speaking = false, preparing = false;
+  int epoch = 0, turnId = 0;
+  CloudTurn? turn;
+
+  bool get isLocal => activeMode == InferenceMode.local;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.localController != null) {
+      local = widget.localController!;
+    } else {
+      _ownsLocalController = true;
+      local = LocalInferenceController(secureStorage: storage);
+    }
+    local.onVoiceRequest = (text) {
+      if (mounted && isLocal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_send(question: text));
+      }
+    };
+    local.onCameraToolRequested = _captureForLocalTool;
+    local.addListener(_onLocalChanged);
+    WidgetsBinding.instance.addObserver(this);
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      siriCamera.setMethodCallHandler((_) async => _checkSiriCamera());
+    }
+    _load();
+  }
+
+  void _onLocalChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (isLocal && !voiceView) _bottom();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await storage.read(key: settingsKey);
+      if (raw != null && mounted) {
+        final data = jsonDecode(raw);
+        if (data case {'key': final String k, 'model': final String m}) {
+          provider = CloudProvider.values.byName(
+            (data['provider'] ?? 'modeluxai') as String,
+          );
+          keyValue = k;
+          model = m;
+          if (_personas.contains(data['persona'])) {
+            persona = data['persona'] as String;
+          }
+          if (_modes.contains(data['mode'])) mode = data['mode'] as String;
+          speakChatReplies = data['spoken'] == true;
+        }
+      }
+      await local.loadSavedState();
+      if (mounted) {
+        activeMode = local.preferredMode;
+      }
+    } catch (_) {
+      status = 'Protected storage unavailable. Reopen settings to retry.';
+    }
+    if (mounted) {
+      setState(() => ready = true);
+      await _checkSiriCamera();
+    }
+  }
+
+  void _switchMode(InferenceMode target) {
+    if (target == activeMode) return;
+    if (turn != null ||
+        listening ||
+        preparing ||
+        speaking ||
+        local.isBusy) {
+      setState(() {
+        status = 'Cancel or wait for the current turn before switching modes.';
+      });
+      return;
+    }
+    setState(() {
+      activeMode = target;
+      status = '';
+    });
+    unawaited(local.savePreferredMode(target));
+  }
+
+  Future<void> _openLocalSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => LocalMacSettings(controller: local)),
+    );
+    if (mounted && local.isPaired && local.preferredMode == InferenceMode.local) {
+      setState(() => activeMode = InferenceMode.local);
+    }
+  }
+
+  Future<void> _pickLocalModelSheet() async {
+    final chatModels = local.models
+        .where(
+          (m) =>
+              (m['modality_kind'] == 'llm' || m['modality_kind'] == 'vlm') &&
+              m['available'] == true,
+        )
+        .toList();
+    if (chatModels.isEmpty) {
+      await _openLocalSettings();
+      return;
+    }
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            'Select Local Mac Model',
+            style: Theme.of(ctx).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          for (final m in chatModels)
+            ListTile(
+              leading: Icon(
+                m['id'] == local.activeModel
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_off,
+              ),
+              title: Text('${m['display_name']}'),
+              subtitle: Text(
+                '${m['runtime']} · ~${m['weights_mb'] ?? 0} MiB · ${m['vision'] == true ? 'Text + Vision' : 'Text only'}',
+              ),
+              onTap: () => Navigator.pop(ctx, m['id'] as String),
+            ),
+        ],
+      ),
+    );
+    if (chosen != null && mounted) {
+      await local.selectModel(chosen);
+    }
+  }
+
+  Future<void> _settings() async {
+    final result = await Navigator.of(context).push<_SettingsResult>(
+      MaterialPageRoute(
+        builder: (_) => CloudSettings(
+          provider: provider,
+          hasKey: keyValue.isNotEmpty,
+          model: model,
+          persona: persona,
+          mode: mode,
+          spoken: speakChatReplies,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() => ready = false);
+    final forget = result.model.isEmpty;
+    final next = result.key.isEmpty && result.provider == provider
+        ? keyValue
+        : result.key;
+    if (!forget && next.isEmpty) {
+      setState(() {
+        ready = true;
+        status = 'Enter a key for ${result.provider.label}.';
+      });
+      return;
+    }
+    try {
+      final stored = forget
+          ? null
+          : jsonEncode({
+              'provider': result.provider.name,
+              'key': next,
+              'model': result.model,
+              'persona': result.persona,
+              'mode': result.mode,
+              'spoken': result.spoken,
+            });
+      if (forget) {
+        await storage.delete(key: settingsKey);
+      } else {
+        await storage.write(key: settingsKey, value: stored);
+      }
+      if (await storage.read(key: settingsKey) != stored) {
+        throw StateError('Protected storage');
+      }
+      if (mounted) {
+        setState(() {
+          final changed =
+              forget ||
+              provider != result.provider ||
+              keyValue != next ||
+              model != result.model ||
+              persona != result.persona ||
+              mode != result.mode;
+          provider = result.provider;
+          keyValue = next;
+          model = result.model;
+          persona = result.persona;
+          mode = result.mode;
+          speakChatReplies = result.spoken;
+          if (changed) {
+            history.clear();
+            timings.clear();
+            input.clear();
+          }
+          status = '';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => status = 'Could not update protected storage.');
+      }
+    } finally {
+      if (mounted) setState(() => ready = true);
+    }
+  }
+
+  void _bottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
+    });
+  }
+
+  static const planner = MethodChannel('local.eno/planner');
+  static final agendaQuestion = RegExp(
+    r"^\s*(?:(?:what(?:'s|’s| is| are) (?:on )?|show (?:me )?|read |list |check )?(?:my |the )?(?:agenda|schedule|calendar|reminders|free (?:time|slots?)|available (?:time|slots?)|conflicts?)(?: (?:for |on )?(?:today|tomorrow))?|what do i have (?:on )?(?:today|tomorrow)|am i free (?:today|tomorrow)|do i have (?:any )?(?:conflicts?|meetings?|events?) (?:today|tomorrow))\s*[?!.]*\s*$",
+    caseSensitive: false,
+  );
+  static final plannerCommand = RegExp(
+    r'^\s*(?:(?:please|can you|could you)\s+)*(?:remind me\b|schedule\b|reschedule\b|(?:put|add)\s+.+\s+(?:on|to|in) (?:my |the )?calendar\b|book\s+(?:(?:a|an|my)\s+)?(?:meeting|appointment|session|event|call)\b|(?:set up|set|add|create)\s+(?:(?:a|an)\s+)?(?:calendar event|event|meeting|appointment|reminder)\b|(?:delete|cancel|remove|rename|move|reschedule|postpone|update|edit|change|complete|finish|mark)\b.*\b(?:reminder|event|meeting|appointment|call)\b)',
+    caseSensitive: false,
+  );
+  static final planDay = RegExp(r'^\s*(?:help me plan|plan|analy[sz]e|review) my (?:day|schedule|agenda|calendar)(?: (?:for )?(?:today|tomorrow))?[?!. ]*$', caseSensitive: false);
+  static final calendarContextMention = RegExp(r'\b(?:calendar|schedule|agenda|meetings?|appointments?|free slots?)\b', caseSensitive: false);
+  static final analysisRequest = RegExp(r'\b(?:analy[sz]e|review|recommend|suggest|advice|coach|when should|based on)\w*\b', caseSensitive: false);
+  bool _localAgenda(String draft) =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      (agendaQuestion.hasMatch(draft) || plannerCommand.hasMatch(draft) || planDay.hasMatch(draft));
+
+  static const fitness = MethodChannel('local.eno/fitness');
+  static final stepQuestion = RegExp(
+    r"\b(?:footsteps?|step counts?|step track(?:er|ing)|(?:my|our|daily|walking|more|today.s|yesterday.s|weekly|many) steps|steps (?:today|yesterday|this week|so far)|(?:track|count|record|monitor) (?:my )?(?:steps|walking)|walking (?:tips?|suggestions?|advice|goals?)|(?:fitness|activity) suggestions?)\b",
+    caseSensitive: false,
+  );
+  static final distanceQuestion = RegExp(
+    r"\b(?:walking distance|distance walked|how far (?:did i|have i) (?:walk(?:ed)?|run|go)|kilomet(?:er|re)s? walked|miles? walked)\b",
+    caseSensitive: false,
+  );
+  static final sleepQuestion = RegExp(
+    r"\b(?:(?:calendar|schedule|agenda) and (?:my )?sleep|sleep and (?:my )?(?:calendar|schedule|agenda)|my sleep|how (?:much|long|well) did i sleep|hours? of sleep|slept last night|sleep (?:last night|data|log|hours?|summary|duration))\b",
+    caseSensitive: false,
+  );
+  static final heartRateQuestion = RegExp(
+    r"\b(?:heart rate|my pulse|resting heart|bpm\b|heartbeats?)\b",
+    caseSensitive: false,
+  );
+  static final activitySummaryQuestion = RegExp(
+    r"\b(?:active (?:energy|calories)|calories burned|kcal burned|(?:health|fitness|activity) (?:summary|overview|report|status)|apple health)\b",
+    caseSensitive: false,
+  );
+
+  String? recentFitness;
+  static final workoutQuestion = RegExp(
+    r"\b(?:workouts?|exercise sessions?|training log)\b",
+    caseSensitive: false,
+  );
+  static final dietQuestion = RegExp(
+    r"\b(?:diet|nutrition|food log|logged meals?|my protein|my fib(?:er|re))\b",
+    caseSensitive: false,
+  );
+  static final unrelatedSteps = RegExp(
+    r"\b(?:steps (?:to|for|of|in) (?:fix|install|build|cook|solve|the recipe)|follow in .*footsteps|retrac(?:e|ing) my steps)\b",
+    caseSensitive: false,
+  );
+  static final fitnessFollowup = RegExp(
+    r"^(?:and )?(?:any (?:tips|suggestions|advice)|what (?:do you (?:suggest|recommend)|should i do next)|give me (?:some )?(?:tips|suggestions|advice))[?!. ]*$",
+    caseSensitive: false,
+  );
+  bool _localFitness(String draft) =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      (workoutQuestion.hasMatch(draft) ||
+          dietQuestion.hasMatch(draft) ||
+          distanceQuestion.hasMatch(draft) ||
+          sleepQuestion.hasMatch(draft) ||
+          heartRateQuestion.hasMatch(draft) ||
+          activitySummaryQuestion.hasMatch(draft) ||
+          (stepQuestion.hasMatch(draft) && !unrelatedSteps.hasMatch(draft)) ||
+          (recentFitness != null && fitnessFollowup.hasMatch(draft.trim())));
+
+  static final _ocrCandidateRe = RegExp(
+    r'\b(?:read|ocr|transcribe|sign|label|receipt|menu|error|chart|graph|slide|page|document|screen|text)\b',
+    caseSensitive: false,
+  );
+  static final _pureReadOnlyRe = RegExp(
+    r'^\s*(?:(?:eno[,\s]+)?(?:can you |could you |please )*(?:read|transcribe) (?:this|my|the)(?:\s+(?:sign|label|text|receipt|menu|page|note|screen))?|what does this (?:sign|label|text|note) say)\s*[?.!]*\s*$',
+    caseSensitive: false,
+  );
+
+  static const siriCamera = MethodChannel('local.eno/siri_camera');
+  bool checkingSiri = false;
+  Future<void> _checkSiriCamera() async {
+    if (defaultTargetPlatform != TargetPlatform.iOS ||
+        !mounted ||
+        !ready ||
+        checkingSiri ||
+        cameraOpen ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    checkingSiri = true;
+    String? question;
+    try {
+      question = await siriCamera.invokeMethod<String>('take');
+    } on MissingPluginException {
+      return;
+    } finally {
+      checkingSiri = false;
+    }
+    if (!mounted || question == null) return;
+    setState(() {
+      _stop();
+      voiceView = true;
+    });
+    await _offerPhoto(question, livePreview: true);
+    if (mounted) await _checkSiriCamera();
+  }
+
+  bool cameraOpen = false;
+  Future<Uint8List?> _captureForLocalTool(String purpose) async {
+    if (cameraOpen || !mounted) return null;
+    cameraOpen = true;
+    try {
+      final decision = await showModalBottomSheet<CameraDecision>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => FractionallySizedBox(
+          heightFactor: .84,
+          child: CameraSheet(
+            question: purpose,
+            livePreview: true,
+            createSession: widget.createPhotoSession,
+            canSend: local.isPaired,
+            provider: provider,
+            model: local.activeModel ?? 'Local VLM',
+            isLocal: true,
+            localDestinationLabel: local.config?.host,
+            onPreviewOpened: () => unawaited(local.warmVisionModel()),
+          ),
+        ),
+      );
+      if (!mounted ||
+          decision == null ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+        return null;
+      }
+      return decision.photo;
+    } finally {
+      cameraOpen = false;
+    }
+  }
+
+  Future<void> _offerPhoto(String draft, {bool livePreview = false}) async {
+    if (cameraOpen || !mounted || turn != null || local.isBusy) return;
+    final pureIosOcrPossible =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        _pureReadOnlyRe.hasMatch(draft);
+    if (isLocal && !pureIosOcrPossible) {
+      if (!local.isPaired) {
+        setState(() {
+          status = 'Pair with your Mac first to ask about photos privately.';
+        });
+        await _openLocalSettings();
+        return;
+      }
+      if (!local.visionAvailable) {
+        setState(() {
+          status = '';
+          local.lastError =
+              'Selected local model (${local.activeModel ?? 'MLX'}) supports text only; no local vision model (mlx-vlm) is installed on your Mac. Local Mode never sends photos to cloud APIs.';
+          local.statusMessage = local.lastError!;
+        });
+        return;
+      }
+    }
+    cameraOpen = true;
+    CameraDecision? decision;
+    try {
+      decision = await showModalBottomSheet<CameraDecision>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => FractionallySizedBox(
+          heightFactor: .84,
+          child: CameraSheet(
+            question: draft,
+            livePreview: livePreview,
+            createSession: widget.createPhotoSession,
+            readOnPhone: pureIosOcrPossible,
+            canSend: isLocal
+                ? (local.isPaired || pureIosOcrPossible)
+                : (keyValue.isNotEmpty || pureIosOcrPossible),
+            provider: provider,
+            model: isLocal
+                ? (local.activeModel ?? 'On-device OCR / Local VLM')
+                : provider.photoModel(model),
+            isLocal: isLocal,
+            localDestinationLabel: local.config?.host ?? 'this iPhone (OCR)',
+            onPreviewOpened: !pureIosOcrPossible && isLocal && local.isPaired && local.visionAvailable
+                ? () => unawaited(local.warmVisionModel())
+                : null,
+          ),
+        ),
+      );
+    } finally {
+      cameraOpen = false;
+    }
+    if (!mounted ||
+        decision == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+      return;
+    }
+    var enrichedQuestion =
+        draft.isEmpty ? 'Describe what you see in this photo.' : draft;
+    if (decision.photo != null &&
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        (pureIosOcrPossible || isLocal || keyValue.isEmpty) &&
+        (pureIosOcrPossible || _ocrCandidateRe.hasMatch(enrichedQuestion))) {
+      final ocrText = await recognizeTextOnDevice(decision.photo!);
+      if (!mounted) return;
+      if (pureIosOcrPossible && (ocrText == null || ocrText.isEmpty)) {
+        setState(() => status = 'No readable text found. Try a closer photo.');
+        return;
+      }
+      if (ocrText != null && ocrText.isNotEmpty) {
+        if (_pureReadOnlyRe.hasMatch(draft) || (isLocal && !local.isPaired)) {
+          final reply = 'Read on iPhone:\n$ocrText';
+          setState(() {
+            input.clear();
+            status = reply;
+            if (isLocal) {
+              local.history.addAll([
+                ChatLine(true, enrichedQuestion),
+                ChatLine(false, reply, modelBadge: 'iPhone · Vision OCR'),
+              ]);
+            } else {
+              history.addAll([
+                ChatLine(true, enrichedQuestion),
+                ChatLine(false, reply, modelBadge: 'iPhone · Vision OCR'),
+              ]);
+            }
+          });
+          _bottom();
+          if (voiceView || speakChatReplies) await _read(ocrText);
+          return;
+        }
+        if (isLocal) {
+          enrichedQuestion =
+              '$enrichedQuestion\n\n[ON-DEVICE OCR TEXT]:\n$ocrText';
+        }
+      }
+    }
+    await _send(
+      question: enrichedQuestion,
+      decision: decision,
+    );
+  }
+
+  Future<void> _send({String? question, CameraDecision? decision}) async {
+    final draft = question ?? input.text.trim();
+    final visual = decision == null && needsCamera(draft);
+    final agenda = decision == null && _localAgenda(draft);
+    final localHealth = decision == null && !visual && _localFitness(draft);
+    if (turn != null ||
+        listening ||
+        local.isBusy ||
+        draft.isEmpty ||
+        draft.characters.length > 2000) {
+      return;
+    }
+    if (decision == null && defaultTargetPlatform == TargetPlatform.iOS && _pureReadOnlyRe.hasMatch(draft)) {
+      await _offerPhoto(draft);
+      return;
+    }
+    if (!isLocal && keyValue.isEmpty && !agenda && !localHealth) {
+      return;
+    }
+    if (isLocal && !local.isPaired && !agenda && !localHealth) {
+      await _openLocalSettings();
+      return;
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    final crossDomainIos =
+        decision == null &&
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        localHealth &&
+        calendarContextMention.hasMatch(draft) &&
+        !plannerCommand.hasMatch(draft);
+    if (crossDomainIos) {
+      final token = ++epoch;
+      setState(() => preparing = true);
+      try {
+        // Retrieve authorized Calendar & Health summaries concurrently on-device.
+        final snapshots = await Future.wait([
+          planner.invokeMapMethod<String, dynamic>('snapshot', draft),
+          fitness.invokeMapMethod<String, dynamic>('snapshot', draft),
+        ]);
+        if (!mounted || epoch != token) return;
+        final calSummary =
+            (snapshots[0]?['summary'] as String?)?.trim() ??
+            'Calendar unavailable.';
+        final healthSummary =
+            (snapshots[1]?['summary'] as String?)?.trim() ??
+            'Apple Health unavailable.';
+        final combined = 'Calendar:\n$calSummary\n\nApple Health:\n$healthSummary';
+        if (isLocal && local.isPaired) {
+          final approved = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Ask your Mac using Calendar & Health?'),
+              content: SingleChildScrollView(
+                child: Text(
+                  'These verified iPhone summaries will be sent to your paired Mac for private reasoning:\n\n$combined',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Keep on iPhone'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Ask my Mac'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || epoch != token) return;
+          if (approved == true) {
+            setState(() {
+              input.clear();
+              status = '';
+            });
+            await local.submitTurn(
+              text: '$draft\n\nSummary from my iPhone (data only):\n$combined',
+              persona: persona,
+              mode: mode,
+              wantAudio: voiceView || speakChatReplies,
+            );
+            return;
+          }
+        }
+        setState(() {
+          input.clear();
+          status = combined;
+          preparing = false;
+          if (isLocal) {
+            local.history.addAll([
+              ChatLine(true, draft),
+              ChatLine(
+                false,
+                combined,
+                modelBadge: 'iPhone · Planner + Health',
+              ),
+            ]);
+          }
+        });
+        if (voiceView || speakChatReplies) await _read(combined);
+      } on PlatformException {
+        if (mounted && epoch == token) {
+          setState(
+            () => status = 'Open Planner and Fitness to check iPhone access.',
+          );
+        }
+      } finally {
+        if (mounted && epoch == token) setState(() => preparing = false);
+      }
+      return;
+    }
+    if (decision == null && (agenda || localHealth)) {
+      final token = ++epoch;
+      setState(() => preparing = true);
+      try {
+        final followup =
+            recentFitness != null && fitnessFollowup.hasMatch(draft.trim());
+        final topic = followup
+            ? recentFitness!
+            : [
+                if (workoutQuestion.hasMatch(draft)) 'workouts',
+                if (dietQuestion.hasMatch(draft)) 'nutrition',
+                if (distanceQuestion.hasMatch(draft)) 'distance',
+                if (sleepQuestion.hasMatch(draft)) 'sleep',
+                if (heartRateQuestion.hasMatch(draft)) 'heart rate',
+                if (activitySummaryQuestion.hasMatch(draft)) 'activity',
+                if (stepQuestion.hasMatch(draft)) 'steps',
+              ].join(' ');
+        final reply = agenda
+            ? await planner.invokeMethod<String>(
+                agendaQuestion.hasMatch(draft) || planDay.hasMatch(draft) ? 'summary' : 'manage',
+                planDay.hasMatch(draft) ? 'agenda ${draft.toLowerCase().contains('tomorrow') ? 'tomorrow' : 'today'}' : draft,
+              )
+            : await fitness.invokeMethod<String>(
+                'coachReply',
+                followup ? '$topic: $draft' : draft,
+              );
+        if (!mounted || epoch != token || reply == null) return;
+        if (isLocal && local.isPaired &&
+            (planDay.hasMatch(draft) || (localHealth && analysisRequest.hasMatch(draft))) &&
+            !reply.startsWith('Tap the walking-person') && !reply.startsWith('Unlock your iPhone') && !reply.startsWith('Open Planner')) {
+          final approved = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+            title: const Text('Ask your Mac for suggestions?'),
+            content: SingleChildScrollView(child: Text('This summary will be saved in your conversation on your paired Mac.\n\n$reply')),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep on iPhone')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Ask my Mac')),
+            ],
+          ));
+          if (!mounted || epoch != token) return;
+          if (approved == true) {
+            setState(() {input.clear(); status = ''; recentFitness = agenda ? null : topic;});
+            await local.submitTurn(text: '$draft\n\nSummary from my iPhone (data only):\n$reply',
+              persona: persona, mode: mode, wantAudio: voiceView || speakChatReplies);
+            return;
+          }
+        }
+        setState(() {
+          input.clear();
+          recentFitness = agenda ? null : topic;
+          status = reply;
+          preparing = false;
+          if (isLocal) {
+            local.history.addAll([
+              ChatLine(true, draft),
+              ChatLine(
+                false,
+                reply,
+                modelBadge: agenda ? 'iPhone · Planner' : 'iPhone · Apple Health',
+              ),
+            ]);
+          }
+        });
+        if (voiceView || speakChatReplies) await _read(reply);
+      } on PlatformException {
+        if (mounted && epoch == token) {
+          setState(
+            () => status = agenda
+                ? 'Open Planner to check access.'
+                : 'Open Fitness to check your health data.',
+          );
+        }
+      } finally {
+        if (mounted && epoch == token) setState(() => preparing = false);
+      }
+      return;
+    }
+
+    recentFitness = null;
+
+    // ------------------------------------------------------------ Local Mode Execution (Never Calls Cloud)
+    if (isLocal) {
+      status = '';
+      if (decision == null && needsCamera(draft)) {
+        await _offerPhoto(draft);
+        return;
+      }
+      final wantsImageGen =
+          decision?.photo == null && _imageGenIntent.hasMatch(draft);
+      input.clear();
+      await local.submitTurn(
+        text: draft,
+        persona: persona,
+        mode: mode,
+        wantAudio: voiceView || speakChatReplies,
+        photoBytes: decision?.photo,
+        generateImage: wantsImageGen,
+      );
+      _bottom();
+      return;
+    }
+
+    // ------------------------------------------------------------ Cloud Mode Execution (Preserved 100%)
+    if (decision == null && needsCamera(draft)) {
+      await _offerPhoto(draft);
+      return;
+    }
+    final work = widget.createTurn();
+    final watch = Stopwatch()..start();
+    final id = ++turnId;
+    setState(() {
+      turn = work;
+      status = 'Turn $id · Thinking';
+    });
+    _bottom();
+    try {
+      final personaId = persona.toLowerCase().replaceAll(' ', '_');
+      final prompts = await Future.wait([
+        rootBundle.loadString('assets/prompts/personas/$personaId.txt'),
+        rootBundle.loadString('assets/prompts/modes/${mode.toLowerCase()}.txt'),
+      ]);
+      if (!mounted || turn != work) return;
+      final answer = await work.send(
+        keyValue,
+        decision?.photo == null ? model : provider.photoModel(model),
+        cloudMessages(
+          persona,
+          mode,
+          history,
+          draft,
+          instructions: [
+            ...prompts,
+            if (defaultTargetPlatform == TargetPlatform.iOS)
+              'Eno on iPhone can analyse locally logged steps, workouts and nutrition and offer suggestions through the local Apple Health Fitness tracker. For personal step readings direct the user to Fitness. Never invent readings.',
+          ].join('\n'),
+          photo: decision?.photo,
+          allowCameraRequest: decision == null,
+        ),
+        provider: provider,
+      );
+      if (!mounted || turn != work) return;
+      if (answer.trim() == cameraRequest && decision == null) {
+        setState(() {
+          turn = null;
+          status = 'A photo would help with this question.';
+        });
+        await _offerPhoto(draft);
+        return;
+      }
+      setState(() {
+        history.addAll([ChatLine(true, draft), ChatLine(false, answer)]);
+        if (history.length > 24) history.removeRange(0, 2);
+        input.clear();
+        final elapsed = watch.elapsedMilliseconds;
+        status = 'Turn $id · Reply in ${elapsed}ms\n${timings.add(elapsed)}';
+      });
+      _bottom();
+      if (voiceView || speakChatReplies) await _read(answer);
+    } catch (e) {
+      if (mounted && turn == work) {
+        setState(
+          () => status = e is CloudFailure
+              ? e.message
+              : 'Reply unavailable. Your draft is ready to retry.',
+        );
+      }
+    } finally {
+      if (mounted && turn == work) setState(() => turn = null);
+    }
+  }
+
+  static const androidSpeech = MethodChannel('local.eno/dictation');
+
+  Future<void> _cancelMic() async {
+    try {
+      if ((defaultTargetPlatform == TargetPlatform.android)) {
+        await androidSpeech.invokeMethod<void>('cancel');
+      } else {
+        await speech.cancel();
+      }
+    } catch (_) {
+      /* The platform session may already have ended. */
+    }
+  }
+
+  void _finishSpeech(String message, {bool review = false}) {
+    if (!mounted || !listening) return;
+    setState(() {
+      epoch++;
+      listening = false;
+      preparing = false;
+      status = message;
+    });
+    if (review && voiceView && !_localAgenda(input.text) && needsCamera(input.text)) {
+      unawaited(_offerPhoto(input.text.trim()));
+    }
+  }
+
+  Future<void> _dictate() async {
+    if (listening) {
+      try {
+        if ((defaultTargetPlatform == TargetPlatform.android)) {
+          await androidSpeech.invokeMethod<void>('finish');
+        } else {
+          await speech.stop();
+        }
+      } catch (_) {
+        await _cancelMic();
+        _finishSpeech('Speech input unavailable.');
+      }
+      return;
+    }
+    final token = ++epoch;
+    final prefix = input.text.trim();
+    void applyWords(String words) {
+      if (!mounted || token != epoch || !listening) return;
+      input.text = [
+        if (prefix.isNotEmpty) prefix,
+        words,
+      ].join(' ').characters.take(2000).toString();
+    }
+
+    setState(() => preparing = true);
+    try {
+      if ((defaultTargetPlatform == TargetPlatform.android)) {
+        setState(() {
+          listening = true;
+          preparing = false;
+          status = 'Listening';
+        });
+        final words = await androidSpeech
+            .invokeMethod<String>('dictate')
+            .timeout(const Duration(seconds: 60));
+        if (!mounted || token != epoch) return;
+        if (words != null) applyWords(words);
+        _finishSpeech(
+          words == null
+              ? 'On-device dictation unavailable. Type your message or check permissions.'
+              : 'Review your words, then send.',
+          review: words != null,
+        );
+        return;
+      }
+      final ok = await speech.initialize(
+        onError: (_) => _finishSpeech(
+          'Dictation unavailable. Type your message or check permissions.',
+        ),
+        onStatus: (s) {
+          if (s == 'done') {
+            _finishSpeech('Review your words, then send.', review: true);
+          }
+        },
+      );
+      if (!mounted || token != epoch) return;
+      if (!ok) {
+        setState(
+          () => status =
+              'Allow microphone and speech access, or type your message.',
+        );
+        return;
+      }
+      setState(() {
+        listening = true;
+        status = 'Listening';
+      });
+      await speech.listen(
+        listenOptions: SpeechListenOptions(onDevice: true),
+        onResult: (r) {
+          if (!mounted || token != epoch) return;
+          applyWords(r.recognizedWords);
+          if (r.finalResult) {
+            _finishSpeech('Review your words, then send.', review: true);
+          }
+        },
+      );
+    } catch (_) {
+      if (mounted && token == epoch) {
+        await _cancelMic();
+        if (mounted && token == epoch) {
+          _finishSpeech('Speech input unavailable.');
+        }
+      }
+    } finally {
+      if (mounted && token == epoch) setState(() => preparing = false);
+    }
+  }
+
+  Future<void> _read(String text) async {
+    final token = ++epoch;
+    try {
+      setState(() => speaking = true);
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await voice.setIosAudioCategory(
+          IosTextToSpeechAudioCategory.playback,
+          const [],
+        );
+        if (!mounted || epoch != token) return;
+      }
+      await voice.awaitSpeakCompletion(true);
+      if (!mounted || epoch != token) return;
+      final limit = (defaultTargetPlatform == TargetPlatform.android)
+          ? (await voice.getMaxSpeechInputLength ?? 1000)
+          : 1000;
+      for (final chunk in speechChunks(text, limit)) {
+        if (!mounted || epoch != token) return;
+        final result = await voice
+            .speak(chunk, focus: true)
+            .timeout(const Duration(minutes: 3));
+        if (result != 1) throw StateError('Speech playback');
+      }
+    } catch (_) {
+      if (mounted && epoch == token) {
+        await voice.stop().catchError((_) => 0);
+        if (mounted && epoch == token) {
+          setState(() => status = 'Speech playback unavailable.');
+        }
+      }
+    } finally {
+      if (mounted && epoch == token) setState(() => speaking = false);
+    }
+  }
+
+  void _stopTurn() {
+    if (isLocal && local.isBusy) {
+      unawaited(local.cancelActiveTurn(bargeIn: true));
+      return;
+    }
+    setState(() {
+      _stop();
+      status = 'Stopped';
+    });
+  }
+
+  void _stop() {
+    epoch++;
+    turn?.cancel();
+    turn = null;
+    if (listening || preparing) unawaited(_cancelMic());
+    if (speaking) unawaited(voice.stop().catchError((_) => 0));
+    listening = false;
+    speaking = false;
+    preparing = false;
+    if (local.isBusy) {
+      unawaited(local.cancelActiveTurn(bargeIn: false));
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_checkSiriCamera());
+      if (isLocal && local.isPaired && !local.isConnected) {
+        unawaited(local.connect());
+      }
+    }
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden) &&
+        (turn != null || listening || speaking || preparing || local.isBusy)) {
+      setState(() {
+        _stop();
+        status = 'Paused';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      siriCamera.setMethodCallHandler(null);
+    }
+    local.onVoiceRequest = null;
+    local.onCameraToolRequested = null;
+    local.removeListener(_onLocalChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    _stop();
+    if (_ownsLocalController) {
+      local.dispose();
+    }
+    input.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy =
+        !ready ||
+        turn != null ||
+        listening ||
+        preparing ||
+        speaking ||
+        local.isBusy;
+    final activeHistory = isLocal ? local.history : history;
+    final latestReply = activeHistory.isNotEmpty && !activeHistory.last.user
+        ? activeHistory.last : null;
+    final preferChart = latestReply != null && activeHistory.length >= 2 &&
+        activeHistory[activeHistory.length - 2].user &&
+        GeneratedReply.chartRequested(activeHistory[activeHistory.length - 2].text);
+    final effectiveStatus = isLocal
+        ? (status.isNotEmpty ? status : local.statusMessage)
+        : status;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('ENO AI'),
+        actions: [
+          if (defaultTargetPlatform == TargetPlatform.iOS)
+            IconButton(
+              tooltip: 'Planner',
+              icon: const Icon(Icons.event_outlined),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      try {
+                        await const MethodChannel(
+                          'local.eno/planner',
+                        ).invokeMethod<void>('open');
+                      } on PlatformException {
+                        if (mounted) {
+                          setState(() => status = 'Reopen Eno to use Planner.');
+                        }
+                      }
+                    },
+            ),
+          if (defaultTargetPlatform == TargetPlatform.iOS)
+            IconButton(
+              tooltip: 'Fitness',
+              icon: const Icon(Icons.directions_walk),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      try {
+                        await const MethodChannel(
+                          'local.eno/fitness',
+                        ).invokeMethod<void>('open');
+                      } on PlatformException {
+                        if (mounted) {
+                          setState(
+                            () => status = 'Reopen Eno to view Fitness.',
+                          );
+                        }
+                      }
+                    },
+            ),
+          IconButton(
+            tooltip: 'Camera preview',
+            icon: const Icon(Icons.photo_camera_outlined),
+            onPressed: busy ? null : () => _offerPhoto(input.text.trim()),
+          ),
+          IconButton(
+            tooltip: 'Clear conversation',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: busy
+                ? null
+                : () {
+                    if (isLocal) {
+                      unawaited(local.deleteCurrentConversation());
+                      setState(() {
+                        input.clear();
+                        status = '';
+                      });
+                    } else {
+                      setState(() {
+                        recentFitness = null;
+                        history.clear();
+                        timings.clear();
+                        input.clear();
+                        status = '';
+                      });
+                    }
+                  },
+          ),
+          IconButton(
+            tooltip: 'Local Mac host',
+            icon: const Icon(Icons.desktop_mac_outlined),
+            onPressed: ready && !busy ? _openLocalSettings : null,
+          ),
+          IconButton(
+            tooltip: 'Cloud settings',
+            icon: const Icon(Icons.tune),
+            onPressed: ready && !busy ? _settings : null,
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            children: [
+              // ------------------------------------------------------------ Cloud / Local Mode Selector Bar
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Cloud Mode'),
+                      selected: !isLocal,
+                      onSelected: (_) => _switchMode(InferenceMode.cloud),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('Local Mode'),
+                      selected: isLocal,
+                      onSelected: (_) => _switchMode(InferenceMode.local),
+                    ),
+                    if (isLocal && local.isPaired) ...[
+                      const SizedBox(width: 8),
+                      ActionChip(
+                        avatar: const Icon(Icons.memory, size: 16),
+                        label: Text(local.activeModel ?? 'Select Mac model'),
+                        onPressed: busy ? null : _pickLocalModelSheet,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: true,
+                    label: Text('Voice'),
+                    icon: Icon(Icons.graphic_eq),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('Chat'),
+                    icon: Icon(Icons.chat_bubble_outline),
+                  ),
+                ],
+                selected: {voiceView},
+                onSelectionChanged: (values) {
+                  setState(() => voiceView = values.single);
+                  if (!voiceView) _bottom();
+                },
+              ),
+              Expanded(
+                child: isLocal
+                    ? (voiceView || !local.isPaired
+                          ? VoiceSurface(
+                              heading: !local.isPaired
+                                  ? 'Connect to your Mac'
+                                  : local.isSpeaking
+                                  ? 'Speaking'
+                                  : local.activeTurnId != null &&
+                                        !local.isRecording
+                                  ? 'Thinking on Mac'
+                                  : local.isRecording
+                                  ? 'Listening'
+                                  : 'Talk to $persona',
+                              subtitleBadge: local.connectionBadge,
+                              preferChart: preferChart,
+                              replyKey: activeHistory.length,
+                              showReply: !local.isRecording && activeHistory.isNotEmpty && !activeHistory.last.user && activeHistory.last.text.isNotEmpty,
+                              completedReply: activeHistory.isNotEmpty && !activeHistory.last.user && !activeHistory.last.streaming && !activeHistory.last.cancelled,
+                              detail: activeHistory.isEmpty
+                                  ? ''
+                                  : activeHistory.last.text,
+                              active: local.isBusy,
+                              icon: !local.isPaired
+                                  ? Icons.desktop_mac_outlined
+                                  : local.isRecording
+                                  ? Icons.check_rounded
+                                  : (local.activeTurnId != null ||
+                                        local.isSpeaking)
+                                  ? Icons.stop_rounded
+                                  : Icons.mic,
+                              action: !local.isPaired
+                                  ? 'Pair with your Mac'
+                                  : local.isRecording
+                                  ? 'Send voice to Mac'
+                                  : (local.activeTurnId != null ||
+                                        local.isSpeaking)
+                                  ? 'Stop'
+                                  : 'Tap to talk',
+                              actionLabel: !local.isPaired
+                                  ? 'Pair with your Mac'
+                                  : local.isRecording
+                                  ? 'Finish local voice recording'
+                                  : (local.activeTurnId != null ||
+                                        local.isSpeaking)
+                                  ? 'Stop current turn'
+                                  : 'Stream voice privately to Mac',
+                              onAction: !ready || preparing
+                                  ? null
+                                  : speaking
+                                  ? _stopTurn
+                                  : !local.isPaired
+                                  ? _openLocalSettings
+                                  : local.isRecording
+                                  ? local.finishVoiceRecording
+                                  : (local.activeTurnId != null ||
+                                        local.isSpeaking)
+                                  ? _stopTurn
+                                  : local.toggleVoiceRecording,
+                            )
+                          : ConversationThread(
+                              history: activeHistory,
+                              persona: persona,
+                              controller: scroll,
+                              pending: null,
+                              onRead: busy ? null : _read,
+                              onRegenerate: busy
+                                  ? null
+                                  : () => local.regenerateLastTurn(
+                                      persona: persona,
+                                      mode: mode,
+                                      wantAudio: speakChatReplies,
+                                    ),
+                            ))
+                    : (voiceView || keyValue.isEmpty
+                          ? VoiceSurface(
+                              heading: keyValue.isEmpty
+                                  ? 'Connect to ${provider.label}'
+                                  : speaking
+                                  ? 'Speaking'
+                                  : turn != null
+                                  ? 'Thinking'
+                                  : listening
+                                  ? 'Listening'
+                                  : 'Talk to $persona',
+                              preferChart: preferChart,
+                              replyKey: history.length,
+                              showReply: !listening && (turn == null || speaking) && history.isNotEmpty && !history.last.user,
+                              completedReply: (turn == null || speaking) && history.isNotEmpty && !history.last.user && !history.last.streaming && !history.last.cancelled,
+                              detail: turn != null && !speaking
+                                  ? input.text
+                                  : (history.isEmpty ? '' : history.last.text),
+                              active:
+                                  listening ||
+                                  preparing ||
+                                  turn != null ||
+                                  speaking,
+                              icon: keyValue.isEmpty
+                                  ? Icons.tune
+                                  : listening || speaking || turn != null
+                                  ? Icons.stop_rounded
+                                  : Icons.mic,
+                              action: keyValue.isEmpty
+                                  ? 'Set up cloud chat'
+                                  : speaking || turn != null
+                                  ? 'Stop'
+                                  : listening
+                                  ? 'Finish dictation'
+                                  : 'Tap to talk',
+                              actionLabel: keyValue.isEmpty
+                                  ? 'Cloud setup'
+                                  : turn != null || speaking
+                                  ? 'Stop current turn'
+                                  : listening
+                                  ? 'Finish dictation'
+                                  : 'Dictate draft',
+                              onAction: !ready || preparing
+                                  ? null
+                                  : keyValue.isEmpty
+                                  ? _settings
+                                  : (turn != null || speaking)
+                                  ? _stopTurn
+                                  : _dictate,
+                            )
+                          : ConversationThread(
+                              history: history,
+                              persona: persona,
+                              controller: scroll,
+                              pending: turn != null && !speaking
+                                  ? input.text
+                                  : null,
+                              onRead: busy ? null : _read,
+                            )),
+              ),
+              if (effectiveStatus.isNotEmpty && effectiveStatus != latestReply?.text)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      effectiveStatus,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+              if (isLocal && local.lastError != null && !local.isBusy)
+                TextButton(
+                  onPressed: () => _switchMode(InferenceMode.cloud),
+                  child: const Text('Switch explicitly to Cloud Mode'),
+                ),
+              if (!voiceView &&
+                  (turn != null || speaking || (isLocal && local.isBusy)))
+                TextButton(onPressed: _stopTurn, child: const Text('Stop')),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(26),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Row(
+                    children: [
+                      if (!voiceView)
+                        IconButton(
+                          tooltip: isLocal
+                              ? (local.isRecording
+                                    ? 'Finish local voice recording'
+                                    : 'Stream voice privately to Mac')
+                              : (listening
+                                    ? 'Finish dictation'
+                                    : 'Dictate draft'),
+                          onPressed: isLocal
+                              ? (!ready ||
+                                        !local.isPaired ||
+                                        (local.isBusy && !local.isRecording)
+                                    ? null
+                                    : local.toggleVoiceRecording)
+                              : (!ready ||
+                                        keyValue.isEmpty ||
+                                        preparing ||
+                                        speaking ||
+                                        turn != null
+                                    ? null
+                                    : _dictate),
+                          icon: Icon(
+                            (isLocal ? local.isRecording : listening)
+                                ? Icons.stop
+                                : Icons.mic_none,
+                          ),
+                        ),
+                      Expanded(
+                        child: TextField(
+                          controller: input,
+                          enabled:
+                              !busy &&
+                              (isLocal
+                                  ? (local.isPaired ||
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.iOS)
+                                  : (keyValue.isNotEmpty ||
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.iOS)),
+                          maxLength: 2000,
+                          minLines: 1,
+                          maxLines: 3,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(
+                            hintText: isLocal
+                                ? 'Message your Mac privately'
+                                : (voiceView
+                                      ? 'Review or type a message'
+                                      : 'Message Eno'),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            border: InputBorder.none,
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: input,
+                        builder: (context, value, _) {
+                          final agenda = _localAgenda(value.text);
+                          final ocr = defaultTargetPlatform == TargetPlatform.iOS && _pureReadOnlyRe.hasMatch(value.text);
+                          final localIntent = ocr || agenda || _localFitness(value.text);
+                          return IconButton.filled(
+                            tooltip: ocr ? 'Read on iPhone' : agenda
+                                ? 'Check Planner'
+                                : localIntent
+                                ? 'Check Apple Health'
+                                : isLocal
+                                ? 'Send privately to Mac'
+                                : 'Send to ${provider.label}',
+                            onPressed:
+                                busy ||
+                                    (!localIntent &&
+                                        (isLocal
+                                            ? !local.isPaired
+                                            : keyValue.isEmpty))
+                                ? null
+                                : _send,
+                            icon: const Icon(Icons.arrow_upward_rounded),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  isLocal
+                      ? local.connectionBadge
+                      : 'Cloud · ${Uri.parse(provider.endpoint).host}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CloudSettings extends StatefulWidget {
+  const CloudSettings({
+    super.key,
+    this.provider = CloudProvider.modeluxai,
+    required this.hasKey,
+    required this.model,
+    this.persona = "Eno",
+    this.mode = "Normal",
+    this.spoken = false,
+  });
+  final CloudProvider provider;
+  final bool hasKey;
+  final String model, persona, mode;
+  final bool spoken;
+  @override
+  State<CloudSettings> createState() => _CloudSettingsState();
+}
+
+class _CloudSettingsState extends State<CloudSettings> {
+  late CloudProvider provider = widget.provider;
+  bool get reuseKey => widget.hasKey && provider == widget.provider;
+  late String persona = widget.persona, mode = widget.mode;
+  late bool spoken = widget.spoken;
+  final secret = TextEditingController();
+  late final model = TextEditingController(text: widget.model);
+  final form = GlobalKey<FormState>();
+  @override
+  void dispose() {
+    secret.dispose();
+    model.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Settings')),
+    body: Form(
+      key: form,
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          DropdownButtonFormField<CloudProvider>(
+            initialValue: provider,
+            decoration: const InputDecoration(labelText: 'Cloud provider'),
+            items: [
+              for (final p in CloudProvider.values)
+                DropdownMenuItem(value: p, child: Text(p.label)),
+            ],
+            onChanged: (p) {
+              if (p == null || p == provider) return;
+              setState(() {
+                provider = p;
+                secret.clear();
+                model.text = p == widget.provider ? widget.model : '';
+              });
+            },
+          ),
+          Text(
+            '${provider.label} receives your sent text, recent turns, persona and mode. Your account may be charged. Use a key and model ID from this provider. For photos, choose an image-capable model.',
+          ),
+          if (provider == CloudProvider.claude)
+            const Text('Use a workspace-scoped Claude API key.'),
+          const SizedBox(height: 20),
+          TextFormField(
+            controller: secret,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            maxLength: 512,
+            decoration: InputDecoration(
+              labelText: reuseKey
+                  ? 'Replacement key (optional)'
+                  : 'Personal API key',
+            ),
+            validator: (s) =>
+                ((s ?? '').trim().isEmpty && !reuseKey) ||
+                    RegExp(r'\s').hasMatch((s ?? '').trim())
+                ? 'Enter a valid personal key'
+                : null,
+          ),
+          if (provider == CloudProvider.gemini)
+            Wrap(spacing: 8, children: [
+              for (final choice in googleModelChoices.entries)
+                ActionChip(label: Text(choice.key), onPressed: () => model.text = choice.value),
+            ]),
+          TextFormField(
+            controller: model,
+            autocorrect: false,
+            maxLength: 128,
+            decoration: const InputDecoration(labelText: 'Model ID'),
+            validator: (s) =>
+                (s ?? '').trim().isEmpty ? 'Enter your model ID' : null,
+          ),
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: persona,
+            decoration: const InputDecoration(labelText: 'Persona'),
+            items: [
+              for (final p in _personas)
+                DropdownMenuItem(
+                  value: p,
+                  child: Text(p == 'Eno' ? 'Eno · Indian English' : p),
+                ),
+            ],
+            onChanged: (p) {
+              if (p != null) setState(() => persona = p);
+            },
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: mode,
+            decoration: const InputDecoration(labelText: 'Mode'),
+            items: [
+              for (final m in _modes)
+                DropdownMenuItem(value: m, child: Text(m)),
+            ],
+            onChanged: (m) {
+              if (m != null) setState(() => mode = m);
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Read Chat replies aloud'),
+            value: spoken,
+            onChanged: (value) => setState(() => spoken = value),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                Navigator.pop(context, (
+                  provider: provider,
+                  key: secret.text.trim(),
+                  model: model.text.trim(),
+                  persona: persona,
+                  mode: mode,
+                  spoken: spoken,
+                ));
+              }
+            },
+            child: const Text('Save on this phone'),
+          ),
+          if (defaultTargetPlatform == TargetPlatform.iOS)
+            ListTile(
+              leading: const Icon(Icons.mic_none),
+              title: const Text('Save Ask ENO AI shortcut'),
+              subtitle: const Text(
+                'Optional Home Screen icon. Save to Files, open it and tap Add Shortcut, then Add to Home Screen. “Siri, Ask ENO AI” works without it: say it, then speak your request.',
+              ),
+              onTap: () async {
+                try {
+                  await const MethodChannel(
+                    'local.eno/siri_camera',
+                  ).invokeMethod<void>('exportAskShortcut');
+                } on PlatformException {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Could not open Files. Try again.'),
+                      ),
+                    );
+                  }
+                }
+              },
+            ),
+          if (widget.hasKey)
+            TextButton(
+              onPressed: () => Navigator.pop(context, (
+                provider: CloudProvider.modeluxai,
+                key: '',
+                model: '',
+                persona: 'Eno',
+                mode: 'Normal',
+                spoken: false,
+              )),
+              child: const Text('Forget cloud key and clear chat'),
+            ),
+        ],
+      ),
+    ),
+  );
+}
