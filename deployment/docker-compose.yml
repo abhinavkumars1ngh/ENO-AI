@@ -1,0 +1,26 @@
+services:
+  eno-gateway:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    container_name: eno-gateway
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      ENO_MODE: cloud
+      LLM_BACKEND: openai
+      ENO_ADMIN_TOKEN: "${ENO_ADMIN_TOKEN:?Set ENO_ADMIN_TOKEN (32+ random chars)}"
+      LLM_BASE_URL: "${LLM_BASE_URL:?Set LLM_BASE_URL (e.g. https://api.openai.com/v1)}"
+      LLM_API_KEY: "${LLM_API_KEY:?Set LLM_API_KEY}"
+      LLM_MODEL_STANDARD: "${LLM_MODEL_STANDARD:?Set LLM_MODEL_STANDARD}"
+      LLM_MODEL_BRO: "${LLM_MODEL_BRO:-}"
+      LLM_MAX_TOKENS: "${LLM_MAX_TOKENS:-512}"
+    volumes:
+      - eno_state:/data/eno
+    command:
+      - "--advertise-host"
+      - "${ENO_ADVERTISE_HOST:-localhost}"
+
+volumes:
+  eno_state:

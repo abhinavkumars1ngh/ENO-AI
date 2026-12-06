@@ -1,0 +1,27 @@
+# ENO Cloud Mode Configuration Example (Self-Hosted Backend or Direct Provider)
+# Copy and adapt to your environment; supply real secrets only via environment variables.
+
+mode: cloud
+
+backend:
+  host: 0.0.0.0
+  admin_port: 8765        # Loopback-only (127.0.0.1) admin API
+  device_port: 8443       # TLS device WebSocket & pairing API
+  storage_dir: /data/eno
+
+inference:
+  provider: openai        # Any OpenAI-compatible /v1/chat/completions endpoint
+  base_url: https://api.example.com/v1
+  api_key_env: LLM_API_KEY
+  default_model: REPLACE_WITH_MODEL_ID
+  max_tokens: 512
+
+mobile_direct_providers:
+  # The mobile app also supports connecting directly to user-configured cloud providers
+  # with API keys stored in iOS Keychain / Android Keystore:
+  supported:
+    - gemini
+    - groq
+    - claude
+    - openrouter
+    - modeluxai
