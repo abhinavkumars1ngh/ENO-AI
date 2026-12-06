@@ -1,0 +1,29 @@
+{
+  "_comment": "VoiceDesign instruction prompts for Eno TTS, keyed by mood. Base persona: warm, relaxed Aussie male in his late twenties with a clear Australian accent. Only delivery style changes per mood.",
+  "base_persona": "a warm, relaxed Australian man in his late twenties, clear Australian accent",
+  "moods": {
+    "greeting": "a warm, relaxed Australian man in his late twenties, clear Australian accent, delivering a bright and smiling greeting, friendly, enthusiastic, upbeat and engaging cadence",
+    "happy": "a warm, relaxed Australian man in his late twenties, clear Australian accent, bright and smiling delivery, cheerful, warm, energetic conversational tone",
+    "excited": "a warm, relaxed Australian man in his late twenties, clear Australian accent, bright and smiling delivery, high energy, enthusiastic, upbeat and excited tone",
+    "neutral": "a warm, relaxed Australian man in his late twenties, clear Australian accent, natural conversational tone, easygoing, friendly, unhurried pace",
+    "sad": "a warm, relaxed Australian man in his late twenties, clear Australian accent, soft and slow delivery, gentle, compassionate, deeply supportive and comforting tone",
+    "supportive": "a warm, relaxed Australian man in his late twenties, clear Australian accent, soft and slow delivery, reassuring, empathetic, caring and gentle tone",
+    "concerned": "a warm, relaxed Australian man in his late twenties, clear Australian accent, soft and slow delivery, thoughtful, empathetic, caring and attentive tone",
+    "playful": "a warm, relaxed Australian man in his late twenties, clear Australian accent, playful delivery, cheeky, amused, lighthearted and witty cadence",
+    "joking": "a warm, relaxed Australian man in his late twenties, clear Australian accent, playful delivery, humorous, cheeky, lighthearted and chuckling cadence",
+    "serious": "a warm, relaxed Australian man in his late twenties, clear Australian accent, clear and steady delivery, focused, calm, articulate and deliberate pace",
+    "technical": "a warm, relaxed Australian man in his late twenties, clear Australian accent, clear and steady delivery, articulate, informative, composed and confident pace",
+    "curious": "a warm, relaxed Australian man in his late twenties, clear Australian accent, inquisitive delivery, intrigued, thoughtful, engaged and interested tone"
+  },
+  "aliases": {
+    "joke": "joking",
+    "support": "supportive",
+    "tech": "technical",
+    "cheer": "happy",
+    "empathy": "supportive",
+    "gentle": "supportive",
+    "question": "curious",
+    "inquisitive": "curious"
+  },
+  "default_mood": "neutral"
+}

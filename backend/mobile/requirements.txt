@@ -1,0 +1,5 @@
+# Phase 1 additions pinned to the existing MLX environment; install base requirements first.
+cryptography==50.0.2
+uvicorn==0.51.0
+websockets==16.1
+pydantic==2.13.4
