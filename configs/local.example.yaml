@@ -1,0 +1,23 @@
+# ENO Local Mode Configuration Example (Apple Silicon / MLX)
+# Copy and adapt to your environment; set corresponding variables in .env.
+
+mode: local
+
+backend:
+  host: 0.0.0.0
+  admin_port: 8765        # Loopback-only (127.0.0.1) admin API for Eno Server.app
+  device_port: 8443       # TLS-pinned device WebSocket & pairing API
+  storage_dir: ./storage  # Local SQLite DB, paired devices, and self-signed TLS cert
+
+inference:
+  provider: mlx
+  offline_mode: true      # HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1 at runtime
+  models_dir: ./mlx_models
+  default_chat_model: gemma-2-2b-it-4bit
+  max_tokens: 512
+
+network:
+  discovery: bonjour      # Advertises _eno._tcp on macOS LAN
+  remote_access:
+    tailscale_serve: true # Private .ts.net HTTPS inside your tailnet (never Funnel)
+    port_forwarding: false
