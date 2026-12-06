@@ -169,6 +169,8 @@ To talk to your Mac's local models from your iPhone or Android phone over cellul
    - **Option A — Tailscale Serve HTTPS (recommended)**: In **Eno Server**, click **Enable Tailscale Serve** (or run `tailscale serve --bg --https=8443 https+insecure://127.0.0.1:8443`). Generate a QR invitation using your `<mac>.<tailnet>.ts.net` hostname. The phone connects with `TrustMode.tailscaleServeCa` (strict OS root CA + `.ts.net` verification).
    - **Option B — Direct Tailscale IP (`100.x.y.z`)**: Generate a QR invitation with your Mac's `100.x.y.z` Tailscale IP. The phone connects with `TrustMode.pinnedSelfSigned` (exact SHA-256 certificate pinning).
 
+   But of course it may or may not work, so the best thing what I usually do is just copy the json(you will have an option to copy the value) and please do not revoke the connection as long as you are going to connect with that device again, just stop the backend and close it. More than enough :)
+
 > ENO **never** enables `tailscale funnel` (public internet exposure). Your backend remains private to your tailnet.
 
 For full details, CLI commands, and troubleshooting, see [docs/tailscale.md](docs/tailscale.md).
