@@ -138,7 +138,7 @@ Free Apple ID profiles expire every 7 days; re-run the exact same command to ren
 
 ### Option B: TestFlight pipeline (for enrolled Apple Developer teams)
 
-If you have a paid Apple Developer Program account and an App Store Connect record for your bundle ID, this repository includes the archive + upload pipeline:
+If you have a paid Apple Developer Program account and an App Store CONTACT ME PLEASE!!!! I can't afford that yet ;-;
 
 ```sh
 APPLE_TEAM_ID=ENROLLED_TEAM_ID BUILD_NUMBER=1 ./scripts/upload-testflight.sh
