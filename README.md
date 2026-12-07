@@ -3,7 +3,7 @@
 # ENO
 
 [![Protocol checks](https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml/badge.svg?branch=main)](https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml)
-[![Download Android APK](https://img.shields.io/badge/Android-Download%20APK-3DDC84?logo=android&logoColor=white)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk)
+[![Download Android APK](https://img.shields.io/badge/Android-Download%20APK-3DDC84?logo=android&logoColor=white)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)
 
 I started ENO because I know how much it matters to feel heard. Sometimes you want to talk about a hard day. Sometimes what would help most is remembering one small thing for tomorrow. I want to build for both moments. My hope is for a society that puts people first, and this little bear is my way of working toward that.
 
@@ -15,7 +15,7 @@ I started ENO because I know how much it matters to feel heard. Sometimes you wa
 
 | Platform | Direct Download / Install | Source Location | Full Guide |
 | --- | --- | --- | --- |
-| **Android** | **[Download `ENO-Android.apk` (Direct APK)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk)** · [SHA-256](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk.sha256) · [All Releases](https://github.com/abhinavkumars1ngh/ENO-AI/releases) | [`apps/client_mobile/android/`](apps/client_mobile/android) (shared Flutter app in [`apps/client_mobile/`](apps/client_mobile)) | [Android guide](docs/android.md) |
+| **Android** | **[Download `ENO-AI.apk` (Direct APK)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)** · [SHA-256](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256) · [All Releases](https://github.com/abhinavkumars1ngh/ENO-AI/releases) | [`apps/client_mobile/android/`](apps/client_mobile/android) (shared Flutter app in [`apps/client_mobile/`](apps/client_mobile)) | [Android guide](docs/android.md) |
 | **iPhone (iOS)** | **No direct `.ipa` download** (Apple requires signing). Install free via Xcode with `./scripts/install-iphone.sh`, or upload to TestFlight with `./scripts/upload-testflight.sh` (paid Apple Developer account). | [`apps/client_mobile/ios/`](apps/client_mobile/ios) (shared Flutter app in [`apps/client_mobile/`](apps/client_mobile)) | [iOS guide](docs/iphone-distribution.md) |
 | **macOS (Local Server)** | Build `Eno Server.app` from source on Apple Silicon (M1–M4). | [`apps/server_mac/`](apps/server_mac) + [`backend/`](backend) | [Mac guide](docs/mac.md) |
 | **Cloud / Docker Gateway** | Self-host `backend/` with any OpenAI-compatible API via Docker Compose. | [`deployment/`](deployment) + [`backend/`](backend) | [Cloud guide](docs/cloud-deployment.md) |
@@ -82,9 +82,9 @@ See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/pro
 ### Option A: Download & install the APK directly on your phone (no computer needed)
 
 1. On your Android phone, tap the direct download link:
-   - **[Download `ENO-Android.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk)**
-   - Optional checksum: [`ENO-Android.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk.sha256)
-2. Open the downloaded `ENO-Android.apk` from your notifications or **Files** app.
+   - **[Download `ENO-AI.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)**
+   - Optional checksum: [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
+2. Open the downloaded `ENO-AI.apk` from your notifications or **Files** app.
 3. If Android asks for permission, tap **Settings** → enable **Allow from this source** → go back and tap **Install**.
 4. Open **ENO** and choose how you want to run it:
    - **Cloud Mode (fastest start)**: Go to **Settings → Cloud Mode**, pick a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI), paste your own API key and model ID, and start chatting immediately.

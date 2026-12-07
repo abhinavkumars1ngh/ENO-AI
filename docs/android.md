@@ -5,8 +5,8 @@ The Android app lives inside the shared Flutter mobile project at [`apps/client_
 ## Option 1: Install the prebuilt APK directly on your Android phone
 
 1. Download the signed APK directly from GitHub Releases:
-   - **[Download `ENO-Android.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk)**
-   - SHA-256 checksum: [`ENO-Android.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-Android.apk.sha256)
+   - **[Download `ENO-AI.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)**
+   - SHA-256 checksum: [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
 2. Open the downloaded file on your Android phone.
 3. If Android displays a security prompt, tap **Settings** → enable **Install unknown apps** for your browser or Files app, then tap **Install**.
 4. Open **ENO** and configure either:
@@ -42,7 +42,7 @@ ENO_PASSWORD_FILE=/path/to/password.txt \
 APKSIGNER="$ANDROID_HOME/build-tools/<version>/apksigner" \
 ../../scripts/sign-android-beta.sh \
   build/app/outputs/flutter-apk/app-release.apk \
-  ENO-Android.apk
+  ENO-AI.apk
 ```
 
 Never commit keystores, password files, or compiled `.apk` binaries into Git.
