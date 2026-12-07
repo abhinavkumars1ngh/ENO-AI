@@ -2,6 +2,7 @@
 <voice-interaction-service
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="local.eno.eno_mobile.EnoVoiceInteractionSessionService"
+    android:recognitionService="local.eno.eno_mobile.EnoRecognitionService"
     android:supportsAssist="true"
     android:supportsLaunchVoiceAssistFromKeyguard="true"
     android:supportsLocalInteraction="true" />

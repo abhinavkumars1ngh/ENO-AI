@@ -44,6 +44,7 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:showWhenLocked="true"
+            android:turnScreenOn="true"
             android:taskAffinity=""
             android:theme="@style/AssistOverlayTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
@@ -77,6 +78,16 @@
             android:name=".EnoVoiceInteractionSessionService"
             android:exported="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
+            android:name=".EnoRecognitionService"
+            android:exported="true"
+            android:label="ENO AI">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
 
         <!-- Home Screen frosted glass quick-launch widget (Talk + Photo) -->
         <receiver
