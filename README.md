@@ -58,7 +58,7 @@ Cloning this repository gives you the complete machinery to run, customize, and 
 | Private remote access via Tailscale / Tailnet | **Implemented** | Direct tailnet IP (pinned TLS) or `tailscale serve --https` (`.ts.net` CA) |
 | iOS App Intents, Health & Calendar/Reminders | **Implemented (iOS)** | Requires user permission on device; Shortcuts templates included |
 | iOS Picture-in-Picture floating pet & Live Activity | **Planned / Experimental** | Not yet enabled in this release |
-| Android draw-over-apps floating bubble | **Planned** | Standard in-app mobile experience is implemented |
+| Android Default Digital Assistant floating card & Home Widget | **Implemented** | Set ENO AI as Android's default digital assistant (Power/corner-swipe popup card) + Home Screen pill widget |
 
 ---
 
@@ -86,9 +86,13 @@ See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/pro
    - Optional checksum: [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
 2. Open the downloaded `ENO-AI.apk` from your notifications or **Files** app.
 3. If Android asks for permission, tap **Settings** → enable **Allow from this source** → go back and tap **Install**.
-4. Open **ENO** and choose how you want to run it:
+4. Open **ENO AI** and choose how you want to run it:
    - **Cloud Mode (fastest start)**: Go to **Settings → Cloud Mode**, pick a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI), paste your own API key and model ID, and start chatting immediately.
    - **Local Mode (private on your Mac)**: Complete [Section 3 (Mac Setup)](#3-mac-setup-local-backend--desktop-app) below, then go to **Settings → Local Mode** and scan the QR code from **Eno Server**.
+5. **Optional — Make ENO pop up like Gemini (Default Digital Assistant + Home Screen Widget)**:
+   - **Default Assistant**: Go to Android **Settings → Apps → Default apps → Digital assistant app** → choose **ENO AI**. Long-press the Power button, swipe up from a bottom corner, or long-press Home from any screen to summon the floating ENO AI card.
+   - **Home Screen Widget**: Long-press your home screen → **Widgets** → add **Ask ENO AI**.
+   - Full details in [docs/android.md](docs/android.md).
 
 ### Option B: Build the Android APK from source
 

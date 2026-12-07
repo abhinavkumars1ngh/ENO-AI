@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'audio/device_pcm.dart';
 import 'audio/pcm.dart';
+import 'assist_overlay.dart';
 import 'cloud_home.dart';
 import 'package:flutter/services.dart';
 import 'inference_provider.dart';
@@ -83,7 +84,10 @@ void main() {
           brightness: Brightness.dark,
         ),
       ),
-      home: const CloudHome(),
+      routes: {
+        '/': (_) => const CloudHome(),
+        '/assist': (_) => const AssistOverlay(),
+      },
     ),
   );
 }
