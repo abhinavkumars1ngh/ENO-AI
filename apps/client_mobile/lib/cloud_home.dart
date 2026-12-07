@@ -8,6 +8,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'cloud.dart';
 import 'camera_sheet.dart';
+import 'eno_voice.dart';
 import 'generated_reply.dart';
 import 'google_models.dart';
 import 'conversation_views.dart';
@@ -945,6 +946,18 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         await voice.setIosAudioCategory(
           IosTextToSpeechAudioCategory.playback,
           const [],
+        );
+        if (!mounted || epoch != token) return;
+      }
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        String? savedVoice;
+        try {
+          savedVoice = await storage.read(key: 'eno.assist.voice.v1');
+        } catch (_) {}
+        await configureEnoVoice(
+          voice,
+          persona: persona,
+          savedAssistVoice: savedVoice,
         );
         if (!mounted || epoch != token) return;
       }

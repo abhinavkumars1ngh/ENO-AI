@@ -9,6 +9,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'bear.dart';
 import 'camera_sheet.dart';
 import 'cloud.dart';
+import 'eno_voice.dart';
 import 'inference_provider.dart';
 import 'local_shortcut.dart';
 
@@ -79,6 +80,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
   final _input = TextEditingController();
   final _speech = SpeechToText();
   final _tts = FlutterTts();
+  Timer? _submitTimer;
+  bool _retriedEmptyListen = false;
 
   bool _listening = false;
   bool _thinking = false;
@@ -116,7 +119,9 @@ class _AssistOverlayState extends State<AssistOverlay> {
       return;
     }
     if (widget.autoListen) {
-      await _startListening();
+      // Allow Power-button haptic/audio focus to settle before opening the mic.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (mounted) await _startListening();
     }
   }
 
@@ -170,47 +175,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
   }
 
   Future<void> _configureVoice(AssistVoicePreset preset) async {
-    try {
-      await _tts.setLanguage(preset.locale);
-      await _tts.setSpeechRate(preset.rate);
-      await _tts.setPitch(preset.pitch);
-      final rawVoices = await _tts.getVoices;
-      if (rawVoices is List) {
-        final targetPrefix = preset.locale.toLowerCase();
-        Map<String, String>? chosen;
-        for (final v in rawVoices) {
-          if (v is! Map) continue;
-          final loc = (v['locale']?.toString() ?? '').toLowerCase().replaceAll(
-            '_',
-            '-',
-          );
-          final name = (v['name']?.toString() ?? '').toLowerCase();
-          if (!loc.startsWith(targetPrefix)) continue;
-          final looksMale =
-              name.contains('male') ||
-              name.contains('gbb') ||
-              name.contains('gbd') ||
-              name.contains('inb') ||
-              name.contains('ind') ||
-              name.contains('daniel') ||
-              name.contains('arthur');
-          if (looksMale) {
-            chosen = {
-              'name': v['name'].toString(),
-              'locale': v['locale'].toString(),
-            };
-            break;
-          }
-          chosen ??= {
-            'name': v['name'].toString(),
-            'locale': v['locale'].toString(),
-          };
-        }
-        if (chosen != null) {
-          await _tts.setVoice(chosen);
-        }
-      }
-    } catch (_) {}
+    await configureEnoVoice(
+      _tts,
+      persona: preset.persona,
+      savedAssistVoice: preset.name,
+    );
   }
 
   Future<void> _toggleVoicePreset() async {
@@ -224,23 +193,50 @@ class _AssistOverlayState extends State<AssistOverlay> {
     await _configureVoice(next);
   }
 
+  void _scheduleAutoSubmit(String text) {
+    _submitTimer?.cancel();
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    _submitTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted || _thinking) return;
+      unawaited(_stopAndAsk(_transcript.trim()));
+    });
+  }
+
   Future<void> _startListening() async {
     if (_thinking || _listening) return;
+    _submitTimer?.cancel();
     try {
       final ok = await _speech.initialize(
         onError: (_) {
-          if (mounted) {
-            setState(() {
-              _listening = false;
-              _headline = 'ENO is ready';
-            });
+          if (!mounted) return;
+          final captured = _transcript.trim();
+          setState(() {
+            _listening = false;
+            _headline = 'ENO is ready';
+          });
+          if (captured.isNotEmpty) {
+            _scheduleAutoSubmit(captured);
+          } else if (!_retriedEmptyListen) {
+            _retriedEmptyListen = true;
+            unawaited(
+              Future<void>.delayed(
+                const Duration(milliseconds: 350),
+                () {
+                  if (mounted && !_thinking && _reply.isEmpty) {
+                    return _startListening();
+                  }
+                  return Future<void>.value();
+                },
+              ),
+            );
           }
         },
         onStatus: (s) {
           if ((s == 'done' || s == 'notListening') && mounted && _listening) {
             setState(() => _listening = false);
             if (_transcript.trim().isNotEmpty && !_thinking) {
-              unawaited(_ask(_transcript.trim()));
+              _scheduleAutoSubmit(_transcript.trim());
             }
           }
         },
@@ -254,15 +250,25 @@ class _AssistOverlayState extends State<AssistOverlay> {
       });
       await _speech.listen(
         localeId: _voicePreset.locale.replaceAll('-', '_'),
+        listenOptions: SpeechListenOptions(
+          listenMode: ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: false,
+        ),
         onResult: (res) {
           if (!mounted) return;
-          setState(() => _transcript = res.recognizedWords);
-          if (res.finalResult && res.recognizedWords.trim().isNotEmpty) {
-            unawaited(_stopAndAsk(res.recognizedWords.trim()));
+          _submitTimer?.cancel();
+          final words = res.recognizedWords;
+          if (words.trim().isNotEmpty) {
+            _retriedEmptyListen = true;
+            setState(() => _transcript = words);
+          }
+          if (res.finalResult && words.trim().isNotEmpty) {
+            _scheduleAutoSubmit(words);
           }
         },
-        pauseFor: const Duration(seconds: 2),
-        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 5),
+        listenFor: const Duration(seconds: 60),
       );
     } catch (_) {
       if (mounted) {
@@ -275,6 +281,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
   }
 
   Future<void> _stopAndAsk(String text) async {
+    _submitTimer?.cancel();
     if (_listening) {
       try {
         await _speech.stop();
@@ -460,6 +467,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   @override
   void dispose() {
+    _submitTimer?.cancel();
     _input.dispose();
     super.dispose();
   }
