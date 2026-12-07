@@ -77,7 +77,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/pro
 
 ---
 
-## 1. Android Setup (Easiest — Direct APK Download)
+## 1. Android Setup (Easiest {No seriously!!} Direct APK Download)
 
 ### Option A: Download & install the APK directly on your phone (no computer needed)
 
