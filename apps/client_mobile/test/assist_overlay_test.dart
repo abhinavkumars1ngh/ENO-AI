@@ -3,38 +3,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('AssistOverlay submits a question, shows reply, and dismisses', (
-    tester,
-  ) async {
-    var dismissed = false;
-    var openedApp = false;
+  testWidgets(
+    'AssistOverlay renders top frosted card, toggles voice preset, types question, and shows reply',
+    (tester) async {
+      var dismissed = false;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: AssistOverlay(
-          autoListen: false,
-          answerOverride: (q) async => 'Reply to: $q',
-          onDismiss: () => dismissed = true,
-          onOpenFullApp: () => openedApp = true,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AssistOverlay(
+            autoListen: false,
+            answerOverride: (q, {photo}) async => 'Reply to: $q',
+            onDismiss: () => dismissed = true,
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.text('ENO AI'), findsOneWidget);
+      expect(find.text('ENO AI'), findsOneWidget);
+      expect(find.text('Type'), findsOneWidget);
+      expect(find.text('Photo'), findsOneWidget);
+      expect(find.text('British · Lewis'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField), 'Hello ENO');
-    await tester.tap(find.byTooltip('Send'));
-    await tester.pumpAndSettle();
+      // Toggle voice model between British guy and Hinglish guy
+      await tester.tap(find.text('British · Lewis'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hinglish · Lewis'), findsOneWidget);
 
-    expect(find.text('Reply to: Hello ENO'), findsOneWidget);
+      // Open inline Type bar and submit a question
+      await tester.tap(find.text('Type'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Hello ENO');
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Open app'));
-    await tester.pumpAndSettle();
-    expect(openedApp, isTrue);
-
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
-    expect(dismissed, isTrue);
-  });
+      expect(find.text('Reply to: Hello ENO'), findsOneWidget);
+      expect(find.text('ENO sends hearts'), findsOneWidget);
+      expect(dismissed, isFalse);
+    },
+  );
 }

@@ -15,10 +15,12 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity(), RecognitionListener {
     private var pending: MethodChannel.Result? = null
     private var recognizer: SpeechRecognizer? = null
+    private var tools: EnoAndroidTools? = null
     private val permissionCode = 8219
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        tools = EnoAndroidTools(this).also { it.attach(engine.dartExecutor.binaryMessenger) }
         MethodChannel(engine.dartExecutor.binaryMessenger, "local.eno/dictation")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -45,6 +47,7 @@ class MainActivity : FlutterActivity(), RecognitionListener {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        if (tools?.onRequestPermissionsResult(code, results) == true) return
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == permissionCode && pending != null) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startLocal() else complete(null)

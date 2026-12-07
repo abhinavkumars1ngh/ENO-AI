@@ -4,6 +4,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.READ_CALENDAR"/>
+    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+    <uses-permission android:name="android.permission.health.READ_STEPS"/>
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED"/>
+    <uses-permission android:name="android.permission.health.READ_EXERCISE"/>
 
     <application
         android:allowBackup="false"
@@ -26,9 +31,13 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Required by Google Health Connect to display permission rationale -->
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
         </activity>
 
-        <!-- Floating Digital Assistant overlay card (Gemini/Siri-style popup over home screen or any app) -->
+        <!-- Floating Digital Assistant overlay card (top-anchored frosted card over home screen or any app) -->
         <activity
             android:name=".EnoAssistActivity"
             android:exported="true"
@@ -69,7 +78,7 @@
             android:exported="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
-        <!-- Home Screen quick-launch pill widget -->
+        <!-- Home Screen frosted glass quick-launch widget (Talk + Photo) -->
         <receiver
             android:name=".EnoHomeWidgetProvider"
             android:exported="true"
@@ -88,6 +97,7 @@
     </application>
 
     <queries>
+        <package android:name="com.google.android.apps.healthdata" />
         <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
         <intent>

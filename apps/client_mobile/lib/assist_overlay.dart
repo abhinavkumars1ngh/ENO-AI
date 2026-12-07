@@ -1,30 +1,68 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'bear.dart';
+import 'camera_sheet.dart';
 import 'cloud.dart';
 import 'inference_provider.dart';
 import 'local_shortcut.dart';
 
-/// Translucent Gemini/Siri-style floating assistant card for Android's
-/// Default Digital Assistant trigger and Home Screen quick-launch widget.
+enum AssistVoicePreset {
+  british('British · Lewis', 'Lewis', 'en-GB', 0.48, 0.94),
+  hinglish('Hinglish · Lewis', 'Lewis Hinglish', 'en-IN', 0.50, 0.95);
+
+  const AssistVoicePreset(
+    this.label,
+    this.persona,
+    this.locale,
+    this.rate,
+    this.pitch,
+  );
+
+  final String label;
+  final String persona;
+  final String locale;
+  final double rate;
+  final double pitch;
+}
+
+final _healthQuery = RegExp(
+  r'\b(?:steps?|walk(?:ed|ing)?|calories?|kcal|workout|workouts|exercise|fitness|health|active)\b',
+  caseSensitive: false,
+);
+
+final _calendarReadQuery = RegExp(
+  r'\b(?:calendar|schedule|agenda|meetings?|events?|appointments?|plans? (?:today|tomorrow|this week))\b',
+  caseSensitive: false,
+);
+
+final _calendarAddQuery = RegExp(
+  r'\b(?:remind me to|add (?:a |an )?(?:event|meeting|reminder)|schedule (?:a |an )?)\s+(.+)',
+  caseSensitive: false,
+);
+
+/// Top-anchored frosted-glass assistant card (iOS Siri-card aesthetic) for Android.
+/// Supports voice auto-listen, spoken replies (British / Hinglish male voices),
+/// in-card CameraSheet photo analysis, Android Calendar, and Google Health Connect.
 class AssistOverlay extends StatefulWidget {
   const AssistOverlay({
     super.key,
     this.autoListen = true,
     this.answerOverride,
+    this.createPhotoSession = DevicePhotoSession.new,
     this.onDismiss,
-    this.onOpenFullApp,
   });
 
   final bool autoListen;
-  final Future<String> Function(String question)? answerOverride;
+  final Future<String> Function(String question, {Uint8List? photo})?
+  answerOverride;
+  final PhotoSession Function() createPhotoSession;
   final VoidCallback? onDismiss;
-  final VoidCallback? onOpenFullApp;
 
   @override
   State<AssistOverlay> createState() => _AssistOverlayState();
@@ -32,9 +70,11 @@ class AssistOverlay extends StatefulWidget {
 
 class _AssistOverlayState extends State<AssistOverlay> {
   static const _assistChannel = MethodChannel('local.eno/assist');
+  static const _toolsChannel = MethodChannel('local.eno/android_tools');
   static const _storage = FlutterSecureStorage();
   static const _cloudKey = 'eno.cloud.v1';
   static const _localKey = 'eno.local.v1';
+  static const _voiceKey = 'eno.assist.voice.v1';
 
   final _input = TextEditingController();
   final _speech = SpeechToText();
@@ -42,8 +82,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   bool _listening = false;
   bool _thinking = false;
-  String _modeLabel = 'Cloud';
-  String _status = 'Tap mic or type to ask ENO';
+  bool _showTypeBar = false;
+  bool _speakReplies = true;
+
+  AssistVoicePreset _voicePreset = AssistVoicePreset.british;
+  String _headline = 'ENO is ready';
   String _transcript = '';
   String _reply = '';
 
@@ -52,7 +95,6 @@ class _AssistOverlayState extends State<AssistOverlay> {
   CloudProvider _provider = CloudProvider.modeluxai;
   String _apiKey = '';
   String _model = '';
-  String _persona = 'Eno';
   String _mode = 'Normal';
 
   @override
@@ -63,13 +105,29 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   Future<void> _init() async {
     await _loadConfig();
-    if (widget.autoListen && mounted) {
+    await _configureVoice(_voicePreset);
+    String? launchAction;
+    try {
+      launchAction = await _assistChannel.invokeMethod<String>('initialAction');
+    } catch (_) {}
+    if (!mounted) return;
+    if (launchAction == 'photo') {
+      unawaited(_openCameraForQuestion('What do you see in this photo?'));
+      return;
+    }
+    if (widget.autoListen) {
       await _startListening();
     }
   }
 
   Future<void> _loadConfig() async {
     try {
+      final savedVoice = await _storage.read(key: _voiceKey);
+      if (savedVoice == AssistVoicePreset.hinglish.name) {
+        _voicePreset = AssistVoicePreset.hinglish;
+      } else if (savedVoice == AssistVoicePreset.british.name) {
+        _voicePreset = AssistVoicePreset.british;
+      }
       final localRaw = await _storage.read(key: _localKey);
       if (localRaw != null) {
         final decoded = jsonDecode(localRaw);
@@ -90,8 +148,12 @@ class _AssistOverlayState extends State<AssistOverlay> {
         if (data is Map<String, dynamic>) {
           _apiKey = (data['key'] as String?) ?? '';
           _model = (data['model'] as String?) ?? '';
-          _persona = (data['persona'] as String?) ?? 'Eno';
           _mode = (data['mode'] as String?) ?? 'Normal';
+          final savedPersona = (data['persona'] as String?) ?? '';
+          if (savedVoice == null &&
+              savedPersona.toLowerCase().contains('hinglish')) {
+            _voicePreset = AssistVoicePreset.hinglish;
+          }
           final prov = data['provider'] as String?;
           if (prov != null) {
             _provider = CloudProvider.values.firstWhere(
@@ -102,14 +164,64 @@ class _AssistOverlayState extends State<AssistOverlay> {
         }
       }
     } catch (_) {
-      // Keep safe defaults if secure storage is unavailable (e.g. unit tests).
+      // Safe defaults when secure storage is unavailable (e.g. unit tests).
     }
-    if (!mounted) return;
-    setState(() {
-      _modeLabel = _activeMode == InferenceMode.local
-          ? 'Local'
-          : _provider.label;
-    });
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _configureVoice(AssistVoicePreset preset) async {
+    try {
+      await _tts.setLanguage(preset.locale);
+      await _tts.setSpeechRate(preset.rate);
+      await _tts.setPitch(preset.pitch);
+      final rawVoices = await _tts.getVoices;
+      if (rawVoices is List) {
+        final targetPrefix = preset.locale.toLowerCase();
+        Map<String, String>? chosen;
+        for (final v in rawVoices) {
+          if (v is! Map) continue;
+          final loc = (v['locale']?.toString() ?? '').toLowerCase().replaceAll(
+            '_',
+            '-',
+          );
+          final name = (v['name']?.toString() ?? '').toLowerCase();
+          if (!loc.startsWith(targetPrefix)) continue;
+          final looksMale =
+              name.contains('male') ||
+              name.contains('gbb') ||
+              name.contains('gbd') ||
+              name.contains('inb') ||
+              name.contains('ind') ||
+              name.contains('daniel') ||
+              name.contains('arthur');
+          if (looksMale) {
+            chosen = {
+              'name': v['name'].toString(),
+              'locale': v['locale'].toString(),
+            };
+            break;
+          }
+          chosen ??= {
+            'name': v['name'].toString(),
+            'locale': v['locale'].toString(),
+          };
+        }
+        if (chosen != null) {
+          await _tts.setVoice(chosen);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleVoicePreset() async {
+    final next = _voicePreset == AssistVoicePreset.british
+        ? AssistVoicePreset.hinglish
+        : AssistVoicePreset.british;
+    setState(() => _voicePreset = next);
+    try {
+      await _storage.write(key: _voiceKey, value: next.name);
+    } catch (_) {}
+    await _configureVoice(next);
   }
 
   Future<void> _startListening() async {
@@ -120,7 +232,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
           if (mounted) {
             setState(() {
               _listening = false;
-              _status = 'Tap mic or type to ask ENO';
+              _headline = 'ENO is ready';
             });
           }
         },
@@ -134,13 +246,14 @@ class _AssistOverlayState extends State<AssistOverlay> {
         },
       );
       if (!ok || !mounted) return;
-      await _tts.stop();
+      unawaited(_stopTts());
       setState(() {
         _listening = true;
         _transcript = '';
-        _status = 'Listening…';
+        _headline = 'ENO is listening';
       });
       await _speech.listen(
+        localeId: _voicePreset.locale.replaceAll('-', '_'),
         onResult: (res) {
           if (!mounted) return;
           setState(() => _transcript = res.recognizedWords);
@@ -155,7 +268,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
       if (mounted) {
         setState(() {
           _listening = false;
-          _status = 'Tap mic or type to ask ENO';
+          _headline = 'ENO is ready';
         });
       }
     }
@@ -173,42 +286,117 @@ class _AssistOverlayState extends State<AssistOverlay> {
     }
   }
 
-  Future<void> _ask(String question) async {
+  Future<void> _openCameraForQuestion(String question) async {
+    unawaited(_stopAudio());
+    if (!mounted) return;
+    setState(() => _headline = 'Take a photo');
+    final decision = await showModalBottomSheet<CameraDecision>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => CameraSheet(
+        question: question,
+        createSession: widget.createPhotoSession,
+        provider: _provider,
+        model: _model.isNotEmpty ? _model : visionModel,
+        livePreview: true,
+      ),
+    );
+    if (!mounted) return;
+    if (decision?.photo case final Uint8List photo) {
+      await _ask(question, photo: photo);
+    } else {
+      setState(() => _headline = 'ENO is ready');
+    }
+  }
+
+  Future<String?> _gatherAndroidToolContext(String question) async {
+    final notes = <String>[];
+    try {
+      final addMatch = _calendarAddQuery.firstMatch(question);
+      if (addMatch != null) {
+        final title = addMatch.group(1)?.trim() ?? question;
+        final res = await _toolsChannel.invokeMethod<String>(
+          'addCalendarEvent',
+          {'title': title},
+        );
+        if (res != null && res.isNotEmpty) notes.add(res);
+      } else if (_calendarReadQuery.hasMatch(question)) {
+        final res = await _toolsChannel.invokeMethod<String>('readCalendar');
+        if (res != null && res.isNotEmpty) notes.add(res);
+      }
+      if (_healthQuery.hasMatch(question)) {
+        final res = await _toolsChannel.invokeMethod<String>('readHealth');
+        if (res != null && res.isNotEmpty) notes.add(res);
+      }
+    } catch (_) {
+      // Ignore on non-Android platforms or unit tests without method channel.
+    }
+    return notes.isEmpty ? null : notes.join('\n');
+  }
+
+  Future<void> _ask(String question, {Uint8List? photo}) async {
     final trimmed = question.trim();
     if (trimmed.isEmpty || _thinking) return;
+
+    // Auto-open camera when the user clearly asks ENO to look at something.
+    if (photo == null && needsCamera(trimmed)) {
+      await _openCameraForQuestion(trimmed);
+      return;
+    }
+
     _input.clear();
     setState(() {
       _thinking = true;
+      _showTypeBar = false;
       _transcript = trimmed;
-      _status = 'Thinking…';
+      _headline = photo != null ? 'ENO is looking…' : 'ENO is thinking…';
     });
+
+    final toolContext = photo == null
+        ? await _gatherAndroidToolContext(trimmed)
+        : null;
+    final promptForModel = toolContext == null
+        ? trimmed
+        : '$trimmed\n\n[Live Android context]\n$toolContext';
 
     String answer;
     try {
       if (widget.answerOverride != null) {
-        answer = await widget.answerOverride!(trimmed);
+        answer = await widget.answerOverride!(trimmed, photo: photo);
       } else if (_activeMode == InferenceMode.local) {
         final cfg = _pairing;
         if (cfg == null) {
           answer =
-              'Local Mode is not paired yet. Tap Open app → Settings → Local Mode to pair your Mac.';
+              'Local Mode is not paired yet. Open ENO AI settings to pair your Mac or switch to Cloud Mode.';
         } else {
           answer = await localShortcutAnswer(
             cfg,
-            trimmed,
-            persona: _persona,
+            promptForModel,
+            persona: _voicePreset.persona,
             mode: _mode,
+            jpeg: photo,
           );
         }
       } else {
         if (_apiKey.trim().isEmpty || _model.trim().isEmpty) {
           answer =
-              'Add an API key in ENO first. Tap Open app → Settings → Cloud Mode.';
+              'Add your API key in ENO AI → Settings → Cloud Mode first.';
         } else {
+          final targetModel = photo == null
+              ? _model
+              : _provider.photoModel(_model);
           answer = await CloudTurn().send(
             _apiKey,
-            _model,
-            cloudMessages(_persona, _mode, const [], trimmed),
+            targetModel,
+            cloudMessages(
+              _voicePreset.persona,
+              _mode,
+              const [],
+              promptForModel,
+              photo: photo,
+              allowCameraRequest: photo == null,
+            ),
             provider: _provider,
           );
         }
@@ -218,26 +406,45 @@ class _AssistOverlayState extends State<AssistOverlay> {
     }
 
     if (!mounted) return;
+
+    // If the model explicitly requests a photo, open the camera popup automatically.
+    if (answer.trim() == cameraRequest && photo == null) {
+      setState(() => _thinking = false);
+      await _openCameraForQuestion(trimmed);
+      return;
+    }
+
     setState(() {
       _thinking = false;
       _reply = answer;
-      _status = 'Ready';
+      _headline = 'ENO sends hearts';
     });
 
-    if (widget.answerOverride == null) {
-      try {
-        await _tts.speak(answer);
-      } catch (_) {}
+    if (_speakReplies && widget.answerOverride == null) {
+      await _speak(answer);
     }
+  }
+
+  Future<void> _speak(String text) async {
+    if (text.trim().isEmpty) return;
+    try {
+      await _configureVoice(_voicePreset);
+      await _tts.stop();
+      await _tts.speak(text);
+    } catch (_) {}
+  }
+
+  Future<void> _stopTts() async {
+    try {
+      await _tts.stop();
+    } catch (_) {}
   }
 
   Future<void> _stopAudio() async {
     try {
       await _speech.stop();
     } catch (_) {}
-    try {
-      await _tts.stop();
-    } catch (_) {}
+    await _stopTts();
   }
 
   Future<void> _dismiss() async {
@@ -251,17 +458,6 @@ class _AssistOverlayState extends State<AssistOverlay> {
     } catch (_) {}
   }
 
-  Future<void> _openFullApp() async {
-    unawaited(_stopAudio());
-    if (widget.onOpenFullApp != null) {
-      widget.onOpenFullApp!();
-      return;
-    }
-    try {
-      await _assistChannel.invokeMethod<void>('openFullApp');
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
     _input.dispose();
@@ -270,8 +466,15 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = isDark ? const Color(0xFFF4F6F5) : const Color(0xFF141C1A);
+    final muted = isDark ? const Color(0xFFB5C4C0) : const Color(0xFF566663);
+    final cardTop = isDark
+        ? const Color(0xD81B2523)
+        : const Color(0xE8F6FBFA);
+    final cardBottom = isDark
+        ? const Color(0xE0141B1A)
+        : const Color(0xEBF0F4F8);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -284,158 +487,275 @@ class _AssistOverlayState extends State<AssistOverlay> {
               child: const SizedBox.expand(),
             ),
           ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(12, 12, 12, 16 + bottomInset),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 520),
-                child: Material(
-                  color: cs.surface,
-                  elevation: 16,
-                  borderRadius: BorderRadius.circular(28),
-                  clipBehavior: Clip.antiAlias,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(30),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [cardTop, cardBottom],
+                          ),
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(
+                            color: isDark
+                                ? const Color(0x4583C1B5)
+                                : const Color(0xB3FFFFFF),
+                            width: 1.2,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x33000000),
+                              blurRadius: 28,
+                              offset: Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const EnoBear(size: 48, interactive: true),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            // Top row: Big ENO Bear + Headline (iOS Siri-card layout)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                const EnoBear(size: 84, interactive: true),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Text(
+                                    _headline,
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.2,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            // Ask again + Type + Photo + Speaker pill (matches iOS card)
+                            GestureDetector(
+                              onTap: _listening
+                                  ? () => _stopAndAsk(_transcript.trim())
+                                  : _startListening,
+                              child: Text(
+                                _listening ? 'Listening… tap to send' : 'Ask again',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                  color: muted,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                _ActionChip(
+                                  icon: Icons.keyboard_alt_outlined,
+                                  label: 'Type',
+                                  color: fg,
+                                  onTap: () => setState(
+                                    () => _showTypeBar = !_showTypeBar,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                _ActionChip(
+                                  icon: Icons.camera_alt_outlined,
+                                  label: 'Photo',
+                                  color: fg,
+                                  onTap: () => _openCameraForQuestion(
+                                    _transcript.trim().isNotEmpty
+                                        ? _transcript.trim()
+                                        : 'What do you see in this photo?',
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(18),
+                                  onTap: () {
+                                    setState(
+                                      () => _speakReplies = !_speakReplies,
+                                    );
+                                    if (_speakReplies && _reply.isNotEmpty) {
+                                      unawaited(_speak(_reply));
+                                    } else {
+                                      unawaited(_stopTts());
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _speakReplies
+                                          ? const Color(0x33007AFF)
+                                          : const Color(0x1F808080),
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    child: Icon(
+                                      _speakReplies
+                                          ? Icons.volume_up_rounded
+                                          : Icons.volume_off_rounded,
+                                      size: 20,
+                                      color: _speakReplies
+                                          ? const Color(0xFF007AFF)
+                                          : muted,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_transcript.isNotEmpty && _reply.isEmpty) ...[
+                              const SizedBox(height: 12),
+                              Text(
+                                _transcript,
+                                style: TextStyle(fontSize: 15, color: muted),
+                              ),
+                            ],
+                            if (_thinking) ...[
+                              const SizedBox(height: 12),
+                              const LinearProgressIndicator(),
+                            ],
+                            if (_reply.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 220,
+                                ),
+                                child: SingleChildScrollView(
+                                  child: SelectableText(
+                                    _reply,
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      height: 1.38,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (_showTypeBar) ...[
+                              const SizedBox(height: 12),
+                              Row(
                                 children: [
-                                  Row(
-                                    children: [
-                                      Text(
-                                        'ENO AI',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _input,
+                                      autofocus: true,
+                                      textInputAction: TextInputAction.send,
+                                      onSubmitted: _ask,
+                                      decoration: InputDecoration(
+                                        hintText: 'Ask ENO anything…',
+                                        isDense: true,
+                                        filled: true,
+                                        fillColor: isDark
+                                            ? const Color(0x33FFFFFF)
+                                            : const Color(0xAAFFFFFF),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            22,
+                                          ),
+                                          borderSide: BorderSide.none,
+                                        ),
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
                                             ),
                                       ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: cs.primaryContainer,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          _modeLabel,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                color: cs.onPrimaryContainer,
-                                              ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton.filled(
+                                    tooltip: 'Send',
+                                    onPressed: () => _ask(_input.text),
+                                    icon: const Icon(Icons.arrow_upward),
+                                  ),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            // Footer: ENO AI pill + Voice Model switcher (British / Hinglish)
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? const Color(0x22FFFFFF)
+                                        : const Color(0x88FFFFFF),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const EnoBear(size: 16),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'ENO AI',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: fg,
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    _status,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall
-                                        ?.copyWith(
-                                          color: cs.onSurfaceVariant,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: _openFullApp,
-                              child: const Text('Open app'),
-                            ),
-                            IconButton(
-                              tooltip: 'Close',
-                              onPressed: _dismiss,
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
-                        ),
-                        if (_transcript.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          Text(
-                            _transcript,
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(color: cs.onSurfaceVariant),
-                          ),
-                        ],
-                        if (_thinking) ...[
-                          const SizedBox(height: 12),
-                          const LinearProgressIndicator(),
-                        ],
-                        if (_reply.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 220),
-                            child: SingleChildScrollView(
-                              child: SelectableText(
-                                _reply,
-                                style: Theme.of(context).textTheme.bodyLarge,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _input,
-                                textInputAction: TextInputAction.send,
-                                onSubmitted: _ask,
-                                decoration: InputDecoration(
-                                  hintText: 'Ask ENO anything…',
-                                  isDense: true,
-                                  filled: true,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(24),
-                                    borderSide: BorderSide.none,
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 12,
+                                ),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: _toggleVoicePreset,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x22315F57),
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Text(
+                                      _voicePreset.label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark
+                                            ? const Color(0xFF9ED5CA)
+                                            : const Color(0xFF1F4E46),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filled(
-                              tooltip: _listening
-                                  ? 'Stop listening'
-                                  : 'Talk to ENO',
-                              onPressed: _listening
-                                  ? () => _stopAndAsk(_transcript.trim())
-                                  : _startListening,
-                              icon: Icon(
-                                _listening ? Icons.stop : Icons.mic,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            IconButton.filledTonal(
-                              tooltip: 'Send',
-                              onPressed: () => _ask(_input.text),
-                              icon: const Icon(Icons.arrow_upward),
+                                Text(
+                                  _activeMode == InferenceMode.local
+                                      ? 'Local'
+                                      : _provider.label,
+                                  style: TextStyle(fontSize: 12, color: muted),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -443,6 +763,46 @@ class _AssistOverlayState extends State<AssistOverlay> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ActionChip extends StatelessWidget {
+  const _ActionChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: color),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w500,
+                color: color,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
