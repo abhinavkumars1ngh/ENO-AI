@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'bear.dart';
+import 'calendar_intent.dart';
 import 'camera_sheet.dart';
 import 'cloud.dart';
 import 'eno_voice.dart';
@@ -39,11 +40,6 @@ final _healthQuery = RegExp(
 
 final _calendarReadQuery = RegExp(
   r'\b(?:calendar|schedule|agenda|meetings?|events?|appointments?|plans? (?:today|tomorrow|this week))\b',
-  caseSensitive: false,
-);
-
-final _calendarAddQuery = RegExp(
-  r'\b(?:remind me to|add (?:a |an )?(?:event|meeting|reminder)|schedule (?:a |an )?)\s+(.+)',
   caseSensitive: false,
 );
 
@@ -320,15 +316,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
   Future<String?> _gatherAndroidToolContext(String question) async {
     final notes = <String>[];
     try {
-      final addMatch = _calendarAddQuery.firstMatch(question);
-      if (addMatch != null) {
-        final title = addMatch.group(1)?.trim() ?? question;
-        final res = await _toolsChannel.invokeMethod<String>(
-          'addCalendarEvent',
-          {'title': title},
-        );
-        if (res != null && res.isNotEmpty) notes.add(res);
-      } else if (_calendarReadQuery.hasMatch(question)) {
+      if (_calendarReadQuery.hasMatch(question)) {
         final res = await _toolsChannel.invokeMethod<String>('readCalendar');
         if (res != null && res.isNotEmpty) notes.add(res);
       }
@@ -359,6 +347,21 @@ class _AssistOverlayState extends State<AssistOverlay> {
       _transcript = trimmed;
       _headline = photo != null ? 'ENO is looking…' : 'ENO is thinking…';
     });
+
+    if (photo == null && widget.answerOverride == null) {
+      final calReply = await tryExecuteAndroidCalendarMutation(trimmed);
+      if (calReply != null && mounted) {
+        setState(() {
+          _thinking = false;
+          _reply = calReply;
+          _headline = 'ENO Planner';
+        });
+        if (_speakReplies && calReply.isNotEmpty) {
+          await _speak(calReply);
+        }
+        return;
+      }
+    }
 
     final toolContext = photo == null
         ? await _gatherAndroidToolContext(trimmed)
@@ -552,7 +555,17 @@ class _AssistOverlayState extends State<AssistOverlay> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                const EnoBear(size: 84, interactive: true),
+                                EnoBear(
+                                  size: 84,
+                                  interactive: true,
+                                  pose: _listening
+                                      ? BearPose.listening
+                                      : _thinking
+                                      ? BearPose.thinking
+                                      : _reply.isNotEmpty
+                                      ? BearPose.happy
+                                      : BearPose.waving,
+                                ),
                                 const SizedBox(width: 16),
                                 Expanded(
                                   child: Text(

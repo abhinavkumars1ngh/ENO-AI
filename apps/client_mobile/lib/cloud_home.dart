@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'android_hub_sheets.dart';
+import 'calendar_intent.dart';
 import 'cloud.dart';
 import 'camera_sheet.dart';
 import 'eno_voice.dart';
@@ -15,6 +16,7 @@ import 'google_models.dart';
 import 'conversation_views.dart';
 import 'inference_provider.dart';
 import 'local_settings.dart';
+import 'planner_page.dart';
 
 const _personas = ['Lewis', 'Lucy'];
 const _modes = ['Normal', 'Academic'];
@@ -141,6 +143,40 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (mounted) {
       setState(() => ready = true);
       await _checkSiriCamera();
+      await _checkAndroidLaunchTarget();
+    }
+  }
+
+  static const _androidTools = MethodChannel('local.eno/android_tools');
+  bool _checkingLaunchTarget = false;
+  Future<void> _checkAndroidLaunchTarget() async {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        !mounted ||
+        !ready ||
+        _checkingLaunchTarget) {
+      return;
+    }
+    _checkingLaunchTarget = true;
+    try {
+      final raw = await _androidTools.invokeMapMethod<String, dynamic>(
+        'consumeLaunchTarget',
+      );
+      if (!mounted || raw == null) return;
+      final tab = (raw['tab'] as String?) ?? '';
+      final eventId = (raw['eventId'] as num?)?.toInt();
+      if (tab == 'planner') {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => PlannerPage(highlightEventId: eventId),
+          ),
+        );
+      } else if (tab == 'health') {
+        await showAndroidHealthSheet(context);
+      }
+    } catch (_) {
+      // Safe no-op in unit tests or when no launch target is queued.
+    } finally {
+      _checkingLaunchTarget = false;
     }
   }
 
@@ -561,6 +597,40 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       await _offerPhoto(draft);
       return;
     }
+    if (decision == null &&
+        !visual &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        parseCalendarMutation(draft).kind != CalendarIntentKind.none) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      final token = ++epoch;
+      setState(() => preparing = true);
+      try {
+        final reply = await tryExecuteAndroidCalendarMutation(draft);
+        if (!mounted || epoch != token || reply == null) return;
+        setState(() {
+          input.clear();
+          status = reply;
+          preparing = false;
+          if (isLocal) {
+            local.history.addAll([
+              ChatLine(true, draft),
+              ChatLine(false, reply, modelBadge: 'Android · Google Calendar'),
+            ]);
+          } else {
+            history.addAll([
+              ChatLine(true, draft),
+              ChatLine(false, reply, modelBadge: 'Android · Google Calendar'),
+            ]);
+            if (history.length > 24) history.removeRange(0, 2);
+          }
+        });
+        _bottom();
+        if (voiceView || speakChatReplies) await _read(reply);
+      } finally {
+        if (mounted && epoch == token) setState(() => preparing = false);
+      }
+      return;
+    }
     if (!isLocal && keyValue.isEmpty && !agenda && !localHealth) {
       return;
     }
@@ -816,7 +886,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
             if (defaultTargetPlatform == TargetPlatform.iOS)
               'Eno on iPhone can analyse locally logged steps, workouts and nutrition and offer suggestions through the local Apple Health Fitness tracker. For personal step readings direct the user to Fitness. Never invent readings.',
             if (defaultTargetPlatform == TargetPlatform.android)
-              'When live Google Health Connect or Google Calendar context is provided, answer using those real numbers directly and never invent readings.',
+              'When live Google Health Connect or Google Calendar context is provided, answer using those real numbers directly and never invent readings. Never claim to have added, edited, or deleted a calendar event unless a verified calendar tool result confirms it.',
           ].join('\n'),
           photo: decision?.photo,
           allowCameraRequest: decision == null,
@@ -1052,6 +1122,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_checkSiriCamera());
+      unawaited(_checkAndroidLaunchTarget());
       if (isLocal && local.isPaired && !local.isConnected) {
         unawaited(local.connect());
       }
@@ -1111,14 +1182,18 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
               defaultTargetPlatform == TargetPlatform.android)
             IconButton(
               tooltip: defaultTargetPlatform == TargetPlatform.android
-                  ? 'Google Calendar'
+                  ? 'Your Day · Planner'
                   : 'Planner',
               icon: const Icon(Icons.event_outlined),
               onPressed: busy
                   ? null
                   : () async {
                       if (defaultTargetPlatform == TargetPlatform.android) {
-                        await showAndroidCalendarSheet(context);
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => const PlannerPage(),
+                          ),
+                        );
                         return;
                       }
                       try {

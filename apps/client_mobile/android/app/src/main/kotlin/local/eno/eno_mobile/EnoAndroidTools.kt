@@ -75,6 +75,7 @@ import kotlin.math.roundToInt
  */
 class EnoAndroidTools(private val activity: Activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val calendarManager = EnoCalendarManager(activity)
     private val calendarReadCode = 8401
     private val calendarWriteCode = 8402
     private val healthPermCode = 8403
@@ -82,6 +83,17 @@ class EnoAndroidTools(private val activity: Activity) {
 
     private var pendingCalendarRead: MethodChannel.Result? = null
     private var pendingCalendarWrite: Pair<MethodCall, MethodChannel.Result>? = null
+    private var pendingLaunchTab: String? = null
+    private var pendingLaunchEventId: Long? = null
+
+    fun captureLaunchIntent(intent: Intent?) {
+        val tab = intent?.getStringExtra("eno_open_tab")
+        if (!tab.isNullOrBlank()) {
+            pendingLaunchTab = tab
+            val eid = intent.getLongExtra("eno_event_id", -1L)
+            pendingLaunchEventId = if (eid > 0L) eid else null
+        }
+    }
 
     private val healthPermissions = setOf(
         // Activity
@@ -135,6 +147,105 @@ class EnoAndroidTools(private val activity: Activity) {
         MethodChannel(messenger, "local.eno/android_tools").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "consumeLaunchTarget" -> {
+                        val tab = pendingLaunchTab
+                        val eid = pendingLaunchEventId
+                        pendingLaunchTab = null
+                        pendingLaunchEventId = null
+                        safeSuccess(result, if (tab != null) mapOf("tab" to tab, "eventId" to eid) else null)
+                    }
+                    "listCalendars" -> {
+                        scope.launch {
+                            val data = withContext(Dispatchers.IO) {
+                                mapOf(
+                                    "calendars" to calendarManager.listCalendars().map { it.toMap() },
+                                    "selectedCalendarId" to calendarManager.getSelectedCalendarId(),
+                                )
+                            }
+                            safeSuccess(result, data)
+                        }
+                    }
+                    "selectCalendar" -> {
+                        val id = (call.argument<Number>("calendarId"))?.toLong() ?: -1L
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { calendarManager.selectCalendar(id) }
+                            EnoWidgetUpdater.refreshAllWidgets(activity)
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "createCalendarEvent" -> {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                calendarManager.createEvent(
+                                    operationId = call.argument<String>("operationId"),
+                                    title = call.argument<String>("title") ?: "ENO Event",
+                                    startMillis = (call.argument<Number>("startMillis"))?.toLong()
+                                        ?: (System.currentTimeMillis() + 3600_000L),
+                                    endMillis = (call.argument<Number>("endMillis"))?.toLong()
+                                        ?: (System.currentTimeMillis() + 5400_000L),
+                                    location = call.argument<String>("location"),
+                                    allDay = call.argument<Boolean>("allDay") ?: false,
+                                    reminderMinutes = call.argument<Int>("reminderMinutes"),
+                                    rrule = call.argument<String>("rrule"),
+                                    explicitCalendarId = (call.argument<Number>("calendarId"))?.toLong(),
+                                )
+                            }
+                            EnoWidgetUpdater.refreshAllWidgets(activity)
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "updateCalendarEvent" -> {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                calendarManager.updateEvent(
+                                    operationId = call.argument<String>("operationId"),
+                                    eventId = (call.argument<Number>("eventId"))?.toLong() ?: -1L,
+                                    title = call.argument<String>("title"),
+                                    startMillis = (call.argument<Number>("startMillis"))?.toLong(),
+                                    endMillis = (call.argument<Number>("endMillis"))?.toLong(),
+                                    location = call.argument<String>("location"),
+                                    reminderMinutes = call.argument<Int>("reminderMinutes"),
+                                )
+                            }
+                            EnoWidgetUpdater.refreshAllWidgets(activity)
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "deleteCalendarEvent" -> {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                calendarManager.deleteEvent(
+                                    operationId = call.argument<String>("operationId"),
+                                    eventId = (call.argument<Number>("eventId"))?.toLong() ?: -1L,
+                                )
+                            }
+                            EnoWidgetUpdater.refreshAllWidgets(activity)
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "openNativeCalendarEvent" -> {
+                        val eid = (call.argument<Number>("eventId"))?.toLong()
+                        val start = (call.argument<Number>("startMillis"))?.toLong()
+                        safeSuccess(result, calendarManager.openEventInNativeApp(eid, start))
+                    }
+                    "getWidgetPreferences" -> safeSuccess(result, EnoWidgetState.getPreferences(activity))
+                    "saveWidgetPreferences" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val map = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+                        EnoWidgetState.savePreferences(activity, map)
+                        EnoWidgetUpdater.schedulePeriodicRefresh(activity)
+                        EnoWidgetUpdater.refreshAllWidgets(activity)
+                        safeSuccess(result, true)
+                    }
+                    "refreshWidgets" -> {
+                        EnoWidgetUpdater.refreshAllWidgets(activity)
+                        safeSuccess(result, true)
+                    }
+                    "clearHealthCache" -> {
+                        EnoWidgetState.clearHealthSnapshot(activity)
+                        EnoWidgetUpdater.refreshAllWidgets(activity)
+                        safeSuccess(result, true)
+                    }
                     "readCalendar" -> handleReadCalendar(result)
                     "getCalendarEvents" -> handleGetCalendarEvents(result)
                     "requestCalendarPermissions" -> handleRequestCalendarPermissions(result)
@@ -365,16 +476,30 @@ class EnoAndroidTools(private val activity: Activity) {
         scope.launch {
             val payload = withContext(Dispatchers.IO) {
                 try {
-                    val (events, msg) = fetchUpcomingEvents(daysAhead = 14L, maxItems = 25)
-                    mapOf("granted" to true, "events" to events, "message" to msg)
+                    val (events, msg) = calendarManager.fetchEvents(daysAhead = 45L, maxItems = 100)
+                    val cals = calendarManager.listCalendars().map { it.toMap() }
+                    val selectedId = calendarManager.getSelectedCalendarId()
+                    val ops = calendarManager.getOperationsList()
+                    mapOf(
+                        "granted" to true,
+                        "events" to events,
+                        "calendars" to cals,
+                        "selectedCalendarId" to selectedId,
+                        "operations" to ops,
+                        "lastSyncedAt" to System.currentTimeMillis(),
+                        "message" to msg,
+                    )
                 } catch (t: Throwable) {
                     mapOf(
                         "granted" to true,
                         "events" to emptyList<Map<String, Any?>>(),
+                        "calendars" to emptyList<Map<String, Any?>>(),
+                        "operations" to emptyList<Map<String, Any?>>(),
                         "message" to "Could not read calendar (${t.javaClass.simpleName}).",
                     )
                 }
             }
+            EnoWidgetUpdater.refreshAllWidgets(activity)
             safeSuccess(result, payload)
         }
     }
@@ -783,6 +908,8 @@ class EnoAndroidTools(private val activity: Activity) {
                 val payload = withContext(Dispatchers.IO) {
                     collectFullHealthData(client, granted)
                 }
+                EnoWidgetState.saveHealthSnapshot(activity, payload)
+                EnoWidgetUpdater.refreshAllWidgets(activity)
                 safeSuccess(result, payload)
             } catch (t: Throwable) {
                 safeSuccess(

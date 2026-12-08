@@ -18,9 +18,19 @@ class MainActivity : FlutterActivity(), RecognitionListener {
     private var tools: EnoAndroidTools? = null
     private val permissionCode = 8219
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        tools?.captureLaunchIntent(intent)
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        tools = EnoAndroidTools(this).also { it.attach(engine.dartExecutor.binaryMessenger) }
+        EnoWidgetUpdater.schedulePeriodicRefresh(this)
+        tools = EnoAndroidTools(this).also {
+            it.captureLaunchIntent(intent)
+            it.attach(engine.dartExecutor.binaryMessenger)
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "local.eno/dictation")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="eno_surface">#182420</color>
+    <color name="eno_surface_stroke">#2C3E37</color>
+    <color name="eno_sage">#24362F</color>
+    <color name="eno_forest">#3A6B5A</color>
+    <color name="eno_cocoa">#D9B08C</color>
+    <color name="eno_gold">#E5B84E</color>
+    <color name="eno_ink">#FAF6ED</color>
+    <color name="eno_muted">#AEBEB5</color>
+    <color name="eno_on_primary">#FAF6ED</color>
+    <color name="eno_stat_bg">#20302A</color>
+</resources>

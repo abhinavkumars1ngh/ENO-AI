@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <!-- Google Health Connect: Activity -->
@@ -136,17 +137,53 @@
             </intent-filter>
         </service>
 
-        <!-- Home Screen frosted glass quick-launch widget (Talk + Photo) -->
+        <!-- Widget A: ENO Mini (2x2) -->
         <receiver
-            android:name=".EnoHomeWidgetProvider"
+            android:name=".EnoMiniWidgetProvider"
             android:exported="true"
-            android:label="Ask ENO AI">
+            android:label="ENO Mini">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/eno_home_widget_info" />
+                android:resource="@xml/eno_widget_mini_info" />
+        </receiver>
+
+        <!-- Widget B: ENO Companion (4x2) -->
+        <receiver
+            android:name=".EnoCompanionWidgetProvider"
+            android:exported="true"
+            android:label="ENO Companion">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/eno_widget_companion_info" />
+        </receiver>
+
+        <!-- Widget C: ENO Wellbeing (4x3 / 4x4) -->
+        <receiver
+            android:name=".EnoWellbeingWidgetProvider"
+            android:exported="true"
+            android:label="ENO Wellbeing">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/eno_widget_wellbeing_info" />
+        </receiver>
+
+        <!-- Reschedule periodic widget refresh after reboot or APK upgrade -->
+        <receiver
+            android:name=".EnoBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
         </receiver>
 
         <meta-data
