@@ -7,7 +7,7 @@
 
 I started ENO because I know how much it matters to feel heard. Sometimes you want to talk about a hard day. Sometimes what would help most is remembering one small thing for tomorrow. I want to build for both moments. My hope is for a society that puts people first, and this little bear is my way of working toward that.
 
-— Abhinav, ENO’s creator
+— Abhinav :)
 
 ---
 
