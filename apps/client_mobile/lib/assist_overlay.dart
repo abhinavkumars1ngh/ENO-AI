@@ -414,28 +414,43 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
     if (!mounted) return;
 
-    // If the model explicitly requests a photo, open the camera popup automatically.
-    if (answer.trim() == cameraRequest && photo == null) {
-      setState(() => _thinking = false);
+    final parsed = parseCameraRequest(answer);
+    final cleanAnswer = parsed.cleanText;
+
+    // If the model requests a photo (with or without a spoken lead-in),
+    // never show the raw tag: speak the clean lead-in first, then open the camera popup.
+    if (parsed.requested && photo == null) {
+      setState(() {
+        _thinking = false;
+        if (cleanAnswer.isNotEmpty) _reply = cleanAnswer;
+        _headline = 'Take a photo';
+      });
+      if (cleanAnswer.isNotEmpty &&
+          _speakReplies &&
+          widget.answerOverride == null) {
+        await _speak(cleanAnswer, waitForCompletion: true);
+      }
+      if (!mounted) return;
       await _openCameraForQuestion(trimmed);
       return;
     }
 
     setState(() {
       _thinking = false;
-      _reply = answer;
+      _reply = cleanAnswer;
       _headline = 'ENO sends hearts';
     });
 
-    if (_speakReplies && widget.answerOverride == null) {
-      await _speak(answer);
+    if (_speakReplies && widget.answerOverride == null && cleanAnswer.isNotEmpty) {
+      await _speak(cleanAnswer);
     }
   }
 
-  Future<void> _speak(String text) async {
+  Future<void> _speak(String text, {bool waitForCompletion = false}) async {
     if (text.trim().isEmpty) return;
     try {
       await _configureVoice(_voicePreset);
+      await _tts.awaitSpeakCompletion(waitForCompletion);
       await _tts.stop();
       await _tts.speak(text);
     } catch (_) {}

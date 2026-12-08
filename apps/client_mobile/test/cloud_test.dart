@@ -59,4 +59,20 @@ void main() {
     t.clear();
     expect(t.add(7), 'Median 7ms · p95 7ms · 1 turns');
   });
+  test('parseCameraRequest detects single/double bracket tags and strips them cleanly', () {
+    final withLeadIn = parseCameraRequest(
+      'Hold on, let me have a look.\n[ENO_CAMERA_REQUEST]',
+    );
+    expect(withLeadIn.requested, isTrue);
+    expect(withLeadIn.cleanText, 'Hold on, let me have a look.');
+    expect(withLeadIn.cleanText, isNot(contains('ENO_CAMERA_REQUEST')));
+
+    final exact = parseCameraRequest('[[ENO_CAMERA_REQUEST]]');
+    expect(exact.requested, isTrue);
+    expect(exact.cleanText, isEmpty);
+
+    final normal = parseCameraRequest('That looks like a sunny day.');
+    expect(normal.requested, isFalse);
+    expect(normal.cleanText, 'That looks like a sunny day.');
+  });
 }

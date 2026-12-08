@@ -7,6 +7,23 @@ import 'google_models.dart';
 const visionModel = 'bansos/deepseek-v4.1-flash';
 const cameraRequest = '[[ENO_CAMERA_REQUEST]]';
 
+final _cameraRequestTag = RegExp(
+  r'\[\[?\s*ENO_CAMERA_REQUEST\s*\]?\]',
+  caseSensitive: false,
+);
+
+/// Strips internal camera-request markers from model replies so they are never
+/// displayed or spoken to the user, and reports whether a camera capture was requested.
+({bool requested, String cleanText}) parseCameraRequest(String raw) {
+  final requested = _cameraRequestTag.hasMatch(raw);
+  final cleanText = raw
+      .replaceAll(_cameraRequestTag, '')
+      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+  return (requested: requested, cleanText: cleanText);
+}
+
 enum CloudProvider {
   modeluxai('ModelUXAI', 'https://api.modeluxai.com/v1/chat/completions'),
   gemini(
