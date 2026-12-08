@@ -22,12 +22,12 @@ void main() {
       expect(find.text('ENO AI'), findsOneWidget);
       expect(find.text('Type'), findsOneWidget);
       expect(find.text('Photo'), findsOneWidget);
-      expect(find.text('British · Lewis'), findsOneWidget);
+      expect(find.text('Lewis · British'), findsOneWidget);
 
-      // Toggle voice model between British guy and Hinglish guy
-      await tester.tap(find.text('British · Lewis'));
+      // Toggle voice model between Lewis (British male) and Lucy (British female)
+      await tester.tap(find.text('Lewis · British'));
       await tester.pumpAndSettle();
-      expect(find.text('Hinglish · Lewis'), findsOneWidget);
+      expect(find.text('Lucy · British'), findsOneWidget);
 
       // Open inline Type bar and submit a question
       await tester.tap(find.text('Type'));

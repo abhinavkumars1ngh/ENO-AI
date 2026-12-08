@@ -178,11 +178,11 @@ void main() {
     });
     await tester.pumpWidget(const MaterialApp(home: CloudHome()));
     await tester.pumpAndSettle();
-    expect(find.text('Talk to Eno'), findsOneWidget);
+    expect(find.text('Talk to Lewis'), findsOneWidget);
     expect(find.byType(DropdownButtonFormField<String>), findsNothing);
     await tester.tap(find.byTooltip('Cloud settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Eno · Indian English'), findsOneWidget);
+    expect(find.text('Lewis · British (Male)'), findsOneWidget);
     await tester.ensureVisible(find.text('Read Chat replies aloud'));
     await tester.tap(find.text('Read Chat replies aloud'));
     await tester.ensureVisible(find.text('Save on this phone'));
@@ -193,7 +193,7 @@ void main() {
       'provider': 'modeluxai',
       'key': 'fixture',
       'model': 'demo',
-      'persona': 'Eno',
+      'persona': 'Lewis',
       'mode': 'Normal',
       'spoken': true,
     });

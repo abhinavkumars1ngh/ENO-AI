@@ -205,7 +205,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         requests.single.messages!.first['content'],
-        contains('PERSONA: Eno'),
+        contains('PERSONA: Lewis'),
       );
       requests.single.result.complete('Doing well, cheers!');
       await tester.pumpAndSettle();

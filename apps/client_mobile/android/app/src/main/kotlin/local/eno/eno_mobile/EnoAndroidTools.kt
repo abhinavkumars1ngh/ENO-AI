@@ -45,10 +45,9 @@ class EnoAndroidTools(private val activity: Activity) {
     private val calendarReadCode = 8401
     private val calendarWriteCode = 8402
     private val healthPermCode = 8403
-    private val calendarStructuredCode = 8404
+    private val calendarSheetPermCode = 8404
 
     private var pendingCalendarRead: MethodChannel.Result? = null
-    private var pendingCalendarStructured: MethodChannel.Result? = null
     private var pendingCalendarWrite: Pair<MethodCall, MethodChannel.Result>? = null
 
     private val healthPermissions = setOf(
@@ -57,23 +56,32 @@ class EnoAndroidTools(private val activity: Activity) {
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
     )
 
+    private fun safeSuccess(result: MethodChannel.Result, value: Any?) {
+        try {
+            result.success(value)
+        } catch (_: Throwable) {}
+    }
+
     fun attach(messenger: BinaryMessenger) {
         MethodChannel(messenger, "local.eno/android_tools").setMethodCallHandler { call, result ->
-            when (call.method) {
-                "readCalendar" -> handleReadCalendar(result)
-                "getCalendarEvents" -> handleGetCalendarEvents(result)
-                "addCalendarEvent" -> handleAddCalendarEvent(call, result)
-                "readHealth" -> handleReadHealth(result)
-                "getHealthSummary" -> handleGetHealthSummary(result)
-                "requestHealthPermissions" -> handleRequestHealthPermissions(result)
-                "openHealthSettings" -> {
-                    result.success(openHealthSettingsIntent())
+            try {
+                when (call.method) {
+                    "readCalendar" -> handleReadCalendar(result)
+                    "getCalendarEvents" -> handleGetCalendarEvents(result)
+                    "requestCalendarPermissions" -> handleRequestCalendarPermissions(result)
+                    "addCalendarEvent" -> handleAddCalendarEvent(call, result)
+                    "readHealth" -> handleReadHealth(result)
+                    "getHealthSummary" -> handleGetHealthSummary(result)
+                    "requestHealthPermissions" -> handleRequestHealthPermissions(result)
+                    "openHealthSettings" -> safeSuccess(result, openHealthSettingsIntent())
+                    "openAppSettings" -> {
+                        openAppSettingsIntent()
+                        safeSuccess(result, true)
+                    }
+                    else -> result.notImplemented()
                 }
-                "openAppSettings" -> {
-                    openAppSettingsIntent()
-                    result.success(true)
-                }
-                else -> result.notImplemented()
+            } catch (t: Throwable) {
+                safeSuccess(result, null)
             }
         }
     }
@@ -85,7 +93,7 @@ class EnoAndroidTools(private val activity: Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activity.startActivity(intent)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun openHealthSettingsIntent(): Boolean {
@@ -107,7 +115,7 @@ class EnoAndroidTools(private val activity: Activity) {
             try {
                 activity.startActivity(intent)
                 return true
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         return false
     }
@@ -118,35 +126,35 @@ class EnoAndroidTools(private val activity: Activity) {
         val writeGranted =
             activity.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
+        if (code == calendarSheetPermCode) {
+            return true
+        }
         if (code == calendarReadCode && pendingCalendarRead != null) {
             val res = pendingCalendarRead!!
             pendingCalendarRead = null
-            if (readGranted) queryCalendar(res) else res.success("Calendar permission was denied. Enable Calendar access for ENO AI in Android Settings.")
-            return true
-        }
-        if (code == calendarStructuredCode && pendingCalendarStructured != null) {
-            val res = pendingCalendarStructured!!
-            pendingCalendarStructured = null
-            if (readGranted) {
-                queryCalendarStructured(res)
-            } else {
-                res.success(
-                    mapOf(
-                        "granted" to false,
-                        "events" to emptyList<Map<String, Any?>>(),
-                        "message" to "Calendar permission was denied. Tap Open App Settings → Permissions → Calendar → Allow.",
-                    )
-                )
-            }
+            if (readGranted) queryCalendar(res) else safeSuccess(res, "Calendar permission was denied. Enable Calendar access for ENO AI in Android Settings.")
             return true
         }
         if (code == calendarWriteCode && pendingCalendarWrite != null) {
             val (call, res) = pendingCalendarWrite!!
             pendingCalendarWrite = null
-            if (readGranted && writeGranted) insertCalendarEvent(call, res) else res.success("Calendar write permission was denied. Enable Calendar access for ENO AI in Android Settings.")
+            if (readGranted && writeGranted) insertCalendarEvent(call, res) else safeSuccess(res, "Calendar write permission was denied. Enable Calendar access for ENO AI in Android Settings.")
             return true
         }
         return false
+    }
+
+    private fun handleRequestCalendarPermissions(result: MethodChannel.Result) {
+        try {
+            activity.requestPermissions(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                calendarSheetPermCode,
+            )
+            safeSuccess(result, true)
+        } catch (_: Throwable) {
+            openAppSettingsIntent()
+            safeSuccess(result, false)
+        }
     }
 
     private fun handleReadCalendar(result: MethodChannel.Result) {
@@ -159,15 +167,20 @@ class EnoAndroidTools(private val activity: Activity) {
     }
 
     private fun handleGetCalendarEvents(result: MethodChannel.Result) {
-        if (activity.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
-            queryCalendarStructured(result)
-        } else {
-            pendingCalendarStructured = result
-            activity.requestPermissions(
-                arrayOf(Manifest.permission.READ_CALENDAR),
-                calendarStructuredCode,
+        // Mirror Health Connect's safe non-blocking pattern: never auto-launch a
+        // permission dialog while the bottom sheet is animating open.
+        if (activity.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            safeSuccess(
+                result,
+                mapOf(
+                    "granted" to false,
+                    "events" to emptyList<Map<String, Any?>>(),
+                    "message" to "Tap Allow Calendar Access (or Open App Settings) to let ENO read your Google Calendar events, then tap Refresh.",
+                )
             )
+            return
         }
+        queryCalendarStructured(result)
     }
 
     private fun fetchUpcomingEvents(daysAhead: Long, maxItems: Int): Pair<List<Map<String, Any?>>, String> {
@@ -177,7 +190,6 @@ class EnoAndroidTools(private val activity: Activity) {
         val dayFmt = SimpleDateFormat("EEE, MMM d · All day", Locale.getDefault())
         val events = mutableListOf<Map<String, Any?>>()
 
-        // 1. Primary path: CalendarContract.Instances (expands recurring Google Calendar events)
         var primaryError: String? = null
         try {
             val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
@@ -198,11 +210,11 @@ class EnoAndroidTools(private val activity: Activity) {
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { cursor ->
                 while (cursor.moveToNext() && events.size < maxItems) {
-                    val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
-                    val begin = cursor.getLong(1)
-                    val end = cursor.getLong(2)
-                    val loc = cursor.getString(3)?.takeIf { it.isNotBlank() } ?: ""
-                    val allDay = cursor.getInt(4) == 1
+                    val title = if (cursor.isNull(0)) "(Untitled)" else (cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)")
+                    val begin = if (cursor.isNull(1)) now else cursor.getLong(1)
+                    val end = if (cursor.isNull(2)) begin else cursor.getLong(2)
+                    val loc = if (cursor.isNull(3)) "" else (cursor.getString(3) ?: "")
+                    val allDay = !cursor.isNull(4) && cursor.getInt(4) == 1
                     events.add(
                         mapOf(
                             "title" to title,
@@ -215,11 +227,10 @@ class EnoAndroidTools(private val activity: Activity) {
                     )
                 }
             }
-        } catch (e: Exception) {
-            primaryError = "${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
+        } catch (t: Throwable) {
+            primaryError = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
         }
 
-        // 2. Fallback path: CalendarContract.Events directly if Instances returned empty or failed
         if (events.isEmpty()) {
             try {
                 val projection = arrayOf(
@@ -240,11 +251,11 @@ class EnoAndroidTools(private val activity: Activity) {
                     "${CalendarContract.Events.DTSTART} ASC",
                 )?.use { cursor ->
                     while (cursor.moveToNext() && events.size < maxItems) {
-                        val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
-                        val begin = cursor.getLong(1)
-                        val end = cursor.getLong(2)
-                        val loc = cursor.getString(3)?.takeIf { it.isNotBlank() } ?: ""
-                        val allDay = cursor.getInt(4) == 1
+                        val title = if (cursor.isNull(0)) "(Untitled)" else (cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)")
+                        val begin = if (cursor.isNull(1)) now else cursor.getLong(1)
+                        val end = if (cursor.isNull(2)) begin else cursor.getLong(2)
+                        val loc = if (cursor.isNull(3)) "" else (cursor.getString(3) ?: "")
+                        val allDay = !cursor.isNull(4) && cursor.getInt(4) == 1
                         events.add(
                             mapOf(
                                 "title" to title,
@@ -257,15 +268,14 @@ class EnoAndroidTools(private val activity: Activity) {
                         )
                     }
                 }
-            } catch (e: Exception) {
-                val fallbackErr = "${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
+            } catch (t: Throwable) {
+                val fallbackErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
                 return Pair(emptyList(), "Could not read Android Calendar ($fallbackErr).")
             }
         }
 
         if (events.isNotEmpty()) return Pair(events, "")
 
-        // Count synced calendars to give a helpful message when 0 events are found
         var calCount = 0
         try {
             activity.contentResolver.query(
@@ -275,7 +285,7 @@ class EnoAndroidTools(private val activity: Activity) {
                 null,
                 null,
             )?.use { c -> calCount = c.count }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
 
         val msg = when {
             primaryError != null -> "Calendar query error ($primaryError)."
@@ -288,34 +298,46 @@ class EnoAndroidTools(private val activity: Activity) {
     private fun queryCalendarStructured(result: MethodChannel.Result) {
         scope.launch {
             val payload = withContext(Dispatchers.IO) {
-                val (events, msg) = fetchUpcomingEvents(daysAhead = 14L, maxItems = 25)
-                mapOf(
-                    "granted" to true,
-                    "events" to events,
-                    "message" to msg,
-                )
+                try {
+                    val (events, msg) = fetchUpcomingEvents(daysAhead = 14L, maxItems = 25)
+                    mapOf(
+                        "granted" to true,
+                        "events" to events,
+                        "message" to msg,
+                    )
+                } catch (t: Throwable) {
+                    mapOf(
+                        "granted" to true,
+                        "events" to emptyList<Map<String, Any?>>(),
+                        "message" to "Could not read calendar (${t.javaClass.simpleName}).",
+                    )
+                }
             }
-            result.success(payload)
+            safeSuccess(result, payload)
         }
     }
 
     private fun queryCalendar(result: MethodChannel.Result) {
         scope.launch {
             val summary = withContext(Dispatchers.IO) {
-                val (events, msg) = fetchUpcomingEvents(daysAhead = 7L, maxItems = 12)
-                if (events.isEmpty()) {
-                    msg.ifEmpty { "No upcoming calendar events found for the next 7 days." }
-                } else {
-                    val lines = events.map { e ->
-                        val title = e["title"] as? String ?: "(Untitled)"
-                        val whenStr = e["when"] as? String ?: ""
-                        val loc = e["location"] as? String ?: ""
-                        if (loc.isNotEmpty()) "- $title ($whenStr, $loc)" else "- $title ($whenStr)"
+                try {
+                    val (events, msg) = fetchUpcomingEvents(daysAhead = 7L, maxItems = 12)
+                    if (events.isEmpty()) {
+                        msg.ifEmpty { "No upcoming calendar events found for the next 7 days." }
+                    } else {
+                        val lines = events.map { e ->
+                            val title = e["title"] as? String ?: "(Untitled)"
+                            val whenStr = e["when"] as? String ?: ""
+                            val loc = e["location"] as? String ?: ""
+                            if (loc.isNotEmpty()) "- $title ($whenStr, $loc)" else "- $title ($whenStr)"
+                        }
+                        "Upcoming Google/Android Calendar events (next 7 days):\n" + lines.joinToString("\n")
                     }
-                    "Upcoming Google/Android Calendar events (next 7 days):\n" + lines.joinToString("\n")
+                } catch (t: Throwable) {
+                    "Could not read Android Calendar (${t.javaClass.simpleName})."
                 }
             }
-            result.success(summary)
+            safeSuccess(result, summary)
         }
     }
 
@@ -361,11 +383,11 @@ class EnoAndroidTools(private val activity: Activity) {
                     } else {
                         "Could not add '$title' to your calendar."
                     }
-                } catch (e: Exception) {
-                    "Could not create calendar event (${e.javaClass.simpleName}: ${e.message ?: ""})."
+                } catch (t: Throwable) {
+                    "Could not create calendar event (${t.javaClass.simpleName}: ${t.message ?: ""})."
                 }
             }
-            result.success(outcome)
+            safeSuccess(result, outcome)
         }
     }
 
@@ -373,15 +395,15 @@ class EnoAndroidTools(private val activity: Activity) {
         try {
             val status = HealthConnectClient.getSdkStatus(activity)
             if (status != HealthConnectClient.SDK_AVAILABLE) {
-                result.success(openHealthSettingsIntent())
+                safeSuccess(result, openHealthSettingsIntent())
                 return
             }
             val contract = PermissionController.createRequestPermissionResultContract()
             val permIntent = contract.createIntent(activity, healthPermissions)
             activity.startActivityForResult(permIntent, healthPermCode)
-            result.success(true)
-        } catch (_: Exception) {
-            result.success(openHealthSettingsIntent())
+            safeSuccess(result, true)
+        } catch (_: Throwable) {
+            safeSuccess(result, openHealthSettingsIntent())
         }
     }
 
@@ -390,7 +412,8 @@ class EnoAndroidTools(private val activity: Activity) {
             try {
                 val status = HealthConnectClient.getSdkStatus(activity)
                 if (status != HealthConnectClient.SDK_AVAILABLE) {
-                    result.success(
+                    safeSuccess(
+                        result,
                         mapOf(
                             "sdkAvailable" to false,
                             "granted" to false,
@@ -408,7 +431,8 @@ class EnoAndroidTools(private val activity: Activity) {
                 }
                 val hasSteps = granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
                 if (!hasSteps) {
-                    result.success(
+                    safeSuccess(
+                        result,
                         mapOf(
                             "sdkAvailable" to true,
                             "granted" to false,
@@ -465,16 +489,17 @@ class EnoAndroidTools(private val activity: Activity) {
                         "message" to "",
                     )
                 }
-                result.success(payload)
-            } catch (e: Exception) {
-                result.success(
+                safeSuccess(result, payload)
+            } catch (t: Throwable) {
+                safeSuccess(
+                    result,
                     mapOf(
                         "sdkAvailable" to true,
                         "granted" to false,
                         "steps" to 0,
                         "calories" to 0,
                         "workouts" to emptyList<Map<String, Any?>>(),
-                        "message" to "Could not read Google Health Connect (${e.javaClass.simpleName}: ${e.message ?: ""}).",
+                        "message" to "Could not read Google Health Connect (${t.javaClass.simpleName}: ${t.message ?: ""}).",
                     )
                 )
             }
@@ -486,7 +511,8 @@ class EnoAndroidTools(private val activity: Activity) {
             try {
                 val status = HealthConnectClient.getSdkStatus(activity)
                 if (status != HealthConnectClient.SDK_AVAILABLE) {
-                    result.success(
+                    safeSuccess(
+                        result,
                         "Google Health Connect is not installed or unavailable on this phone. Install Health Connect from the Play Store to share steps and workouts with ENO."
                     )
                     return@launch
@@ -497,7 +523,8 @@ class EnoAndroidTools(private val activity: Activity) {
                 }
                 if (!granted.contains(HealthPermission.getReadPermission(StepsRecord::class))) {
                     openHealthSettingsIntent()
-                    result.success(
+                    safeSuccess(
+                        result,
                         "Opened Google Health Connect permissions. Allow Steps, Calories, and Exercise for ENO AI, then ask again."
                     )
                     return@launch
@@ -530,9 +557,9 @@ class EnoAndroidTools(private val activity: Activity) {
                     }
                     "Google Health Connect (today): $steps steps, ~$kcal kcal burned, $workoutNote."
                 }
-                result.success(summary)
-            } catch (e: Exception) {
-                result.success("Could not read Google Health Connect right now (${e.javaClass.simpleName}).")
+                safeSuccess(result, summary)
+            } catch (t: Throwable) {
+                safeSuccess(result, "Could not read Google Health Connect right now (${t.javaClass.simpleName}).")
             }
         }
     }

@@ -1,33 +1,30 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
-/// Shared TTS voice selector so the main app and the Android floating overlay
-/// card always speak with the exact same voice model.
+/// Shared TTS voice selector for both iOS and Android:
+/// - Lewis: British male voice (en-GB)
+/// - Lucy: British female voice (en-GB)
 Future<void> configureEnoVoice(
   FlutterTts tts, {
   required String persona,
   String? savedAssistVoice,
 }) async {
   final p = persona.trim().toLowerCase();
-  final bool isHinglish =
-      p.contains('hinglish') ||
-      (p == 'eno' && savedAssistVoice == 'hinglish');
-  final bool wantFemale = p.startsWith('lucy');
+  final bool wantFemale =
+      p.startsWith('lucy') ||
+      (p.isEmpty && savedAssistVoice == 'lucy');
 
-  final locale = isHinglish ? 'en-IN' : 'en-GB';
-  final rate = isHinglish ? 0.50 : 0.48;
-  final pitch = wantFemale ? 1.02 : (isHinglish ? 0.95 : 0.94);
+  const locale = 'en-GB';
+  final rate = wantFemale ? 0.50 : 0.48;
+  final pitch = wantFemale ? 1.02 : 0.94;
 
   try {
     await tts.setLanguage(locale);
     await tts.setSpeechRate(rate);
     await tts.setPitch(pitch);
-    if (defaultTargetPlatform != TargetPlatform.android) return;
 
     final rawVoices = await tts.getVoices;
     if (rawVoices is! List) return;
 
-    final targetPrefix = locale.toLowerCase();
     Map<String, String>? best;
     Map<String, String>? fallback;
 
@@ -36,7 +33,7 @@ Future<void> configureEnoVoice(
       final loc = (v['locale']?.toString() ?? '')
           .toLowerCase()
           .replaceAll('_', '-');
-      if (!loc.startsWith(targetPrefix)) continue;
+      if (!loc.startsWith('en-gb')) continue;
 
       final name = (v['name']?.toString() ?? '').toLowerCase();
       final candidate = {
@@ -45,21 +42,17 @@ Future<void> configureEnoVoice(
       };
       fallback ??= candidate;
 
-      // Google Android TTS voice naming conventions:
-      // en-GB male: gbb, gbd, rjs / female: gba, gbc, gbf, gbg, fis
-      // en-IN male: inb, ind, ene, eah / female: ina, inc, ena, enc
+      // Android Google TTS + iOS AVSpeechSynthesizer British voices:
+      // Male: gbb, gbd, rjs, daniel, arthur, oliver
+      // Female: gba, gbc, gbf, gbg, fis, serena, martha, kate, stephanie
       final looksMale =
           name.contains('male') ||
           name.contains('gbb') ||
           name.contains('gbd') ||
           name.contains('rjs') ||
-          name.contains('inb') ||
-          name.contains('ind') ||
-          name.contains('ene') ||
-          name.contains('eah') ||
           name.contains('daniel') ||
           name.contains('arthur') ||
-          name.contains('rishi');
+          name.contains('oliver');
       final looksFemale =
           name.contains('female') ||
           name.contains('gba') ||
@@ -67,10 +60,10 @@ Future<void> configureEnoVoice(
           name.contains('gbf') ||
           name.contains('gbg') ||
           name.contains('fis') ||
-          name.contains('ina') ||
-          name.contains('inc') ||
-          name.contains('ena') ||
-          name.contains('enc');
+          name.contains('serena') ||
+          name.contains('martha') ||
+          name.contains('kate') ||
+          name.contains('stephanie');
 
       if (!wantFemale && looksMale) {
         best = candidate;

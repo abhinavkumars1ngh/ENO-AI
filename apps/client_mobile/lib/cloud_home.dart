@@ -16,8 +16,14 @@ import 'conversation_views.dart';
 import 'inference_provider.dart';
 import 'local_settings.dart';
 
-const _personas = ['Eno', 'Lewis', 'Lucy', 'Lewis Hinglish', 'Lucy Hinglish'];
+const _personas = ['Lewis', 'Lucy'];
 const _modes = ['Normal', 'Academic'];
+
+String _normalizePersona(Object? raw) {
+  final s = (raw as String?)?.trim() ?? '';
+  if (s.toLowerCase().startsWith('lucy')) return 'Lucy';
+  return 'Lewis';
+}
 typedef _SettingsResult = ({
   CloudProvider provider,
   String key,
@@ -71,7 +77,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
   CloudProvider provider = CloudProvider.modeluxai;
   String keyValue = '',
       model = '',
-      persona = 'Eno',
+      persona = 'Lewis',
       mode = 'Normal',
       status = '';
   bool ready = false, listening = false, speaking = false, preparing = false;
@@ -120,9 +126,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           );
           keyValue = k;
           model = m;
-          if (_personas.contains(data['persona'])) {
-            persona = data['persona'] as String;
-          }
+          persona = _normalizePersona(data['persona']);
           if (_modes.contains(data['mode'])) mode = data['mode'] as String;
           speakChatReplies = data['spoken'] == true;
         }
@@ -950,18 +954,16 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         );
         if (!mounted || epoch != token) return;
       }
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        String? savedVoice;
-        try {
-          savedVoice = await storage.read(key: 'eno.assist.voice.v1');
-        } catch (_) {}
-        await configureEnoVoice(
-          voice,
-          persona: persona,
-          savedAssistVoice: savedVoice,
-        );
-        if (!mounted || epoch != token) return;
-      }
+      String? savedVoice;
+      try {
+        savedVoice = await storage.read(key: 'eno.assist.voice.v1');
+      } catch (_) {}
+      await configureEnoVoice(
+        voice,
+        persona: persona,
+        savedAssistVoice: savedVoice,
+      );
+      if (!mounted || epoch != token) return;
       await voice.awaitSpeakCompletion(true);
       if (!mounted || epoch != token) return;
       final limit = (defaultTargetPlatform == TargetPlatform.android)
@@ -1494,7 +1496,7 @@ class CloudSettings extends StatefulWidget {
     this.provider = CloudProvider.modeluxai,
     required this.hasKey,
     required this.model,
-    this.persona = "Eno",
+    this.persona = "Lewis",
     this.mode = "Normal",
     this.spoken = false,
   });
@@ -1583,13 +1585,17 @@ class _CloudSettingsState extends State<CloudSettings> {
           ),
           DropdownButtonFormField<String>(
             isExpanded: true,
-            initialValue: persona,
+            initialValue: _normalizePersona(persona),
             decoration: const InputDecoration(labelText: 'Persona'),
             items: [
               for (final p in _personas)
                 DropdownMenuItem(
                   value: p,
-                  child: Text(p == 'Eno' ? 'Eno · Indian English' : p),
+                  child: Text(
+                    p == 'Lewis'
+                        ? 'Lewis · British (Male)'
+                        : 'Lucy · British (Female)',
+                  ),
                 ),
             ],
             onChanged: (p) {
@@ -1657,7 +1663,7 @@ class _CloudSettingsState extends State<CloudSettings> {
                 provider: CloudProvider.modeluxai,
                 key: '',
                 model: '',
-                persona: 'Eno',
+                persona: 'Lewis',
                 mode: 'Normal',
                 spoken: false,
               )),

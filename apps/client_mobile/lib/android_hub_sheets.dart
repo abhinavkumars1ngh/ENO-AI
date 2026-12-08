@@ -204,7 +204,18 @@ class _AndroidCalendarSheetState extends State<AndroidCalendarSheet> {
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: _load,
+                        onPressed: () async {
+                          try {
+                            await _androidToolsChannel.invokeMethod<bool>(
+                              'requestCalendarPermissions',
+                            );
+                          } catch (_) {}
+                          if (!mounted) return;
+                          setState(() {
+                            _message =
+                                'Grant Calendar access in the Android prompt, then tap Refresh.';
+                          });
+                        },
                         icon: const Icon(Icons.lock_open_outlined),
                         label: const Text('Allow Calendar Access'),
                       ),

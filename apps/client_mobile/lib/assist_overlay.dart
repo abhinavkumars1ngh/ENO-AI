@@ -14,8 +14,8 @@ import 'inference_provider.dart';
 import 'local_shortcut.dart';
 
 enum AssistVoicePreset {
-  british('British · Lewis', 'Lewis', 'en-GB', 0.48, 0.94),
-  hinglish('Hinglish · Lewis', 'Lewis Hinglish', 'en-IN', 0.50, 0.95);
+  lewis('Lewis · British', 'Lewis', 'en-GB', 0.48, 0.94),
+  lucy('Lucy · British', 'Lucy', 'en-GB', 0.50, 1.02);
 
   const AssistVoicePreset(
     this.label,
@@ -88,7 +88,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
   bool _showTypeBar = false;
   bool _speakReplies = true;
 
-  AssistVoicePreset _voicePreset = AssistVoicePreset.british;
+  AssistVoicePreset _voicePreset = AssistVoicePreset.lewis;
   String _headline = 'ENO is ready';
   String _transcript = '';
   String _reply = '';
@@ -128,10 +128,10 @@ class _AssistOverlayState extends State<AssistOverlay> {
   Future<void> _loadConfig() async {
     try {
       final savedVoice = await _storage.read(key: _voiceKey);
-      if (savedVoice == AssistVoicePreset.hinglish.name) {
-        _voicePreset = AssistVoicePreset.hinglish;
-      } else if (savedVoice == AssistVoicePreset.british.name) {
-        _voicePreset = AssistVoicePreset.british;
+      if (savedVoice == AssistVoicePreset.lucy.name) {
+        _voicePreset = AssistVoicePreset.lucy;
+      } else if (savedVoice == AssistVoicePreset.lewis.name) {
+        _voicePreset = AssistVoicePreset.lewis;
       }
       final localRaw = await _storage.read(key: _localKey);
       if (localRaw != null) {
@@ -156,8 +156,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
           _mode = (data['mode'] as String?) ?? 'Normal';
           final savedPersona = (data['persona'] as String?) ?? '';
           if (savedVoice == null &&
-              savedPersona.toLowerCase().contains('hinglish')) {
-            _voicePreset = AssistVoicePreset.hinglish;
+              savedPersona.toLowerCase().startsWith('lucy')) {
+            _voicePreset = AssistVoicePreset.lucy;
           }
           final prov = data['provider'] as String?;
           if (prov != null) {
@@ -183,9 +183,9 @@ class _AssistOverlayState extends State<AssistOverlay> {
   }
 
   Future<void> _toggleVoicePreset() async {
-    final next = _voicePreset == AssistVoicePreset.british
-        ? AssistVoicePreset.hinglish
-        : AssistVoicePreset.british;
+    final next = _voicePreset == AssistVoicePreset.lewis
+        ? AssistVoicePreset.lucy
+        : AssistVoicePreset.lewis;
     setState(() => _voicePreset = next);
     try {
       await _storage.write(key: _voiceKey, value: next.name);
