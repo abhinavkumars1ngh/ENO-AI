@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'android_hub_sheets.dart';
 import 'cloud.dart';
 import 'camera_sheet.dart';
 import 'eno_voice.dart';
@@ -1069,13 +1070,20 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       appBar: AppBar(
         title: const Text('ENO AI'),
         actions: [
-          if (defaultTargetPlatform == TargetPlatform.iOS)
+          if (defaultTargetPlatform == TargetPlatform.iOS ||
+              defaultTargetPlatform == TargetPlatform.android)
             IconButton(
-              tooltip: 'Planner',
+              tooltip: defaultTargetPlatform == TargetPlatform.android
+                  ? 'Google Calendar'
+                  : 'Planner',
               icon: const Icon(Icons.event_outlined),
               onPressed: busy
                   ? null
                   : () async {
+                      if (defaultTargetPlatform == TargetPlatform.android) {
+                        await showAndroidCalendarSheet(context);
+                        return;
+                      }
                       try {
                         await const MethodChannel(
                           'local.eno/planner',
@@ -1087,13 +1095,20 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                       }
                     },
             ),
-          if (defaultTargetPlatform == TargetPlatform.iOS)
+          if (defaultTargetPlatform == TargetPlatform.iOS ||
+              defaultTargetPlatform == TargetPlatform.android)
             IconButton(
-              tooltip: 'Fitness',
+              tooltip: defaultTargetPlatform == TargetPlatform.android
+                  ? 'Google Health Fitness'
+                  : 'Fitness',
               icon: const Icon(Icons.directions_walk),
               onPressed: busy
                   ? null
                   : () async {
+                      if (defaultTargetPlatform == TargetPlatform.android) {
+                        await showAndroidHealthSheet(context);
+                        return;
+                      }
                       try {
                         await const MethodChannel(
                           'local.eno/fitness',
