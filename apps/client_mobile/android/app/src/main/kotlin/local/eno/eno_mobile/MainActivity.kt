@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity(), RecognitionListener {
     private var pending: MethodChannel.Result? = null
     private var recognizer: SpeechRecognizer? = null
     private var tools: EnoAndroidTools? = null
+    private var sensorBridge: EnoSensorBridge? = null
     private val permissionCode = 8219
 
     override fun onNewIntent(intent: Intent) {
@@ -29,6 +30,9 @@ class MainActivity : FlutterActivity(), RecognitionListener {
         EnoWidgetUpdater.schedulePeriodicRefresh(this)
         tools = EnoAndroidTools(this).also {
             it.captureLaunchIntent(intent)
+            it.attach(engine.dartExecutor.binaryMessenger)
+        }
+        sensorBridge = EnoSensorBridge(this).also {
             it.attach(engine.dartExecutor.binaryMessenger)
         }
         MethodChannel(engine.dartExecutor.binaryMessenger, "local.eno/dictation")
@@ -98,5 +102,10 @@ class MainActivity : FlutterActivity(), RecognitionListener {
     override fun onEndOfSpeech() {}
     override fun onPartialResults(partialResults: Bundle?) {}
     override fun onEvent(eventType: Int, params: Bundle?) {}
-    override fun onDestroy() { complete(null); super.onDestroy() }
+    override fun onDestroy() {
+        sensorBridge?.dispose()
+        sensorBridge = null
+        complete(null)
+        super.onDestroy()
+    }
 }

@@ -117,7 +117,9 @@ class VoiceSurface extends StatelessWidget {
                             : null,
                       ),
                       padding: EdgeInsets.all(reading ? 3 : 9),
-                      child: const FittedBox(child: EnoBear(interactive: true)),
+                      child: const FittedBox(
+                        child: LivingEnoBear(size: 142),
+                      ),
                     ),
                   ),
                 ],

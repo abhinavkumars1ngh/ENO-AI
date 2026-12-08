@@ -57,6 +57,10 @@ Cloning this repository gives you the complete machinery to run, customize, and 
 | Cloud inference (direct mobile & gateway) | **Implemented** | Mobile direct: Gemini, Groq, Claude, OpenRouter, ModelUXAI; Gateway: OpenAI-compatible |
 | Private remote access via Tailscale / Tailnet | **Implemented** | Direct tailnet IP (pinned TLS) or `tailscale serve --https` (`.ts.net` CA) |
 | iOS App Intents, Health & Calendar/Reminders | **Implemented (iOS)** | Requires user permission on device; Shortcuts templates included |
+| Living Mascot Engine, 2D physics & ENO's Space | **Implemented (iOS + Android)** | Local on-device Core Motion (iOS) & SensorManager (Android), 19 character states, TTS lip-sync, tiered reactions, and optional **ENO's Space** |
+| Android Companion Widgets & Floating Bear Overlay | **Implemented (Android)** | ENO Mini (2×2), ENO Companion (4×2), ENO Wellbeing (4×3/4×4), plus opt-in `TYPE_APPLICATION_OVERLAY` floating bear |
+| Verified Google Calendar & Personal Planner ("Your Day") | **Implemented (Android)** | Prefers writable `com.google` calendars, read-back verified CRUD, origin badges & sync log |
+| iOS In-App Floating Companion | **Implemented (iOS)** | Draggable in-app companion (iOS does not allow third-party overlays above unrelated apps) |
 | iOS Picture-in-Picture floating pet & Live Activity | **Planned / Experimental** | Not yet enabled in this release |
 | Android Default Digital Assistant floating card & Home Widget | **Implemented** | Set ENO AI as Android's default digital assistant (Power/corner-swipe popup card) + Home Screen pill widget |
 

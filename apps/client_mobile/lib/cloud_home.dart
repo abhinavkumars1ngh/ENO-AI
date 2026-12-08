@@ -16,6 +16,10 @@ import 'google_models.dart';
 import 'conversation_views.dart';
 import 'inference_provider.dart';
 import 'local_settings.dart';
+import 'mascot/eno_space_page.dart';
+import 'mascot/floating_companion.dart';
+import 'mascot/mascot_engine.dart';
+import 'mascot/mascot_settings_page.dart';
 import 'planner_page.dart';
 
 const _personas = ['Lewis', 'Lucy'];
@@ -108,6 +112,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       siriCamera.setMethodCallHandler((_) async => _checkSiriCamera());
     }
+    unawaited(MascotEngine.instance.initialize());
     _load();
   }
 
@@ -141,6 +146,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       status = 'Protected storage unavailable. Reopen settings to retry.';
     }
     if (mounted) {
+      MascotEngine.instance.setPersona(persona);
       setState(() => ready = true);
       await _checkSiriCamera();
       await _checkAndroidLaunchTarget();
@@ -311,6 +317,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           keyValue = next;
           model = result.model;
           persona = result.persona;
+          MascotEngine.instance.setPersona(persona);
           mode = result.mode;
           speakChatReplies = result.spoken;
           if (changed) {
@@ -477,6 +484,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   Future<void> _offerPhoto(String draft, {bool livePreview = false}) async {
     if (cameraOpen || !mounted || turn != null || local.isBusy) return;
+    MascotEngine.instance.notifyToolRequested('camera');
     final pureIosOcrPossible =
         defaultTargetPlatform == TargetPlatform.iOS &&
         _pureReadOnlyRe.hasMatch(draft);
@@ -607,6 +615,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       try {
         final reply = await tryExecuteAndroidCalendarMutation(draft);
         if (!mounted || epoch != token || reply == null) return;
+        if (reply.startsWith("I couldn't")) {
+          MascotEngine.instance.notifyToolFailed('calendar');
+        } else {
+          MascotEngine.instance.notifyToolCompleted('calendar');
+        }
         setState(() {
           input.clear();
           status = reply;
@@ -836,6 +849,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     final work = widget.createTurn();
     final watch = Stopwatch()..start();
     final id = ++turnId;
+    MascotEngine.instance.notifyThinking(true);
     setState(() {
       turn = work;
       status = 'Turn $id · Thinking';
@@ -871,6 +885,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         if (notes.isNotEmpty) androidLiveContext = notes.join('\n');
       }
       if (!mounted || turn != work) return;
+      final mascotCtx = MascotEngine.instance.buildAssistantContext();
+      final combinedContext = [
+        if (androidLiveContext != null) '[Live Android context]\n$androidLiveContext',
+        ?mascotCtx,
+      ].join('\n\n');
       final answer = await work.send(
         keyValue,
         decision?.photo == null ? model : provider.photoModel(model),
@@ -878,9 +897,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           persona,
           mode,
           history,
-          androidLiveContext == null
-              ? draft
-              : '$draft\n\n[Live Android context]\n$androidLiveContext',
+          combinedContext.isEmpty ? draft : '$draft\n\n$combinedContext',
           instructions: [
             ...prompts,
             if (defaultTargetPlatform == TargetPlatform.iOS)
@@ -928,6 +945,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         );
       }
     } finally {
+      MascotEngine.instance.notifyThinking(false);
       if (mounted && turn == work) setState(() => turn = null);
     }
   }
@@ -948,6 +966,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   void _finishSpeech(String message, {bool review = false}) {
     if (!mounted || !listening) return;
+    MascotEngine.instance.notifyListening(false);
     setState(() {
       epoch++;
       listening = false;
@@ -1050,8 +1069,12 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   Future<void> _read(String text) async {
     final token = ++epoch;
+    MascotEngine.instance.notifySpeechStarted();
     try {
       setState(() => speaking = true);
+      voice.setProgressHandler((_, _, _, word) {
+        MascotEngine.instance.notifySpeechWordProgress(word);
+      });
       if (defaultTargetPlatform == TargetPlatform.iOS) {
         await voice.setIosAudioCategory(
           IosTextToSpeechAudioCategory.playback,
@@ -1089,6 +1112,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         }
       }
     } finally {
+      MascotEngine.instance.notifySpeechStopped();
       if (mounted && epoch == token) setState(() => speaking = false);
     }
   }
@@ -1121,19 +1145,22 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      MascotEngine.instance.setAppLifecycleActive(true);
       unawaited(_checkSiriCamera());
       unawaited(_checkAndroidLaunchTarget());
       if (isLocal && local.isPaired && !local.isConnected) {
         unawaited(local.connect());
       }
     }
-    if ((state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden) &&
-        (turn != null || listening || speaking || preparing || local.isBusy)) {
-      setState(() {
-        _stop();
-        status = 'Paused';
-      });
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      MascotEngine.instance.setAppLifecycleActive(false);
+      if (turn != null || listening || speaking || preparing || local.isBusy) {
+        setState(() {
+          _stop();
+          status = 'Paused';
+        });
+      }
     }
   }
 
@@ -1146,6 +1173,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     local.onCameraToolRequested = null;
     local.removeListener(_onLocalChanged);
     WidgetsBinding.instance.removeObserver(this);
+    MascotEngine.instance.setAppLifecycleActive(false);
     _stop();
     if (_ownsLocalController) {
       local.dispose();
@@ -1268,6 +1296,39 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
             onPressed: ready && !busy ? _openLocalSettings : null,
           ),
           IconButton(
+            tooltip: "ENO's Space",
+            icon: const Icon(Icons.pets_outlined),
+            onPressed: busy
+                ? null
+                : () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => EnoSpacePage(
+                        onStartVoice: () => _dictate(),
+                        onOpenCamera: () => _offerPhoto(input.text.trim()),
+                        onOpenPlanner:
+                            defaultTargetPlatform == TargetPlatform.android
+                            ? () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => const PlannerPage(),
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+          ),
+          IconButton(
+            tooltip: 'Living Companion settings',
+            icon: const Icon(Icons.auto_awesome_outlined),
+            onPressed: ready && !busy
+                ? () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => const MascotSettingsPage(),
+                    ),
+                  )
+                : null,
+          ),
+          IconButton(
             tooltip: 'Cloud settings',
             icon: const Icon(Icons.tune),
             onPressed: ready && !busy ? _settings : null,
@@ -1275,9 +1336,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         ],
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
             children: [
               // ------------------------------------------------------------ Cloud / Local Mode Selector Bar
               SingleChildScrollView(
@@ -1594,6 +1657,29 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
               ),
             ],
           ),
+        ),
+            InAppFloatingCompanion(
+              onTalk: () {
+                if (!busy) _dictate();
+              },
+              onPhoto: () {
+                if (!busy) _offerPhoto(input.text.trim());
+              },
+              onSpace: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => EnoSpacePage(
+                    onStartVoice: () => _dictate(),
+                    onOpenCamera: () => _offerPhoto(input.text.trim()),
+                  ),
+                ),
+              ),
+              onPlanner: defaultTargetPlatform == TargetPlatform.android
+                  ? () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(builder: (_) => const PlannerPage()),
+                    )
+                  : null,
+            ),
+          ],
         ),
       ),
     );

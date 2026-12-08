@@ -1,63 +1,266 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'mascot/mascot_engine.dart';
+import 'mascot/mascot_types.dart';
 
+/// The 12 expressive pixel-art ENO bear poses (warm brown bear + yellow scarf).
 enum BearPose {
-  neutral('neutral'),
-  happy('happy'),
-  waving('waving'),
-  listening('listening'),
-  thinking('thinking'),
-  relaxing('relaxing'),
-  sleepy('sleepy'),
-  reading('reading'),
-  exercising('exercising'),
-  encouraging('encouraging'),
-  celebrating('celebrating'),
-  sitting('sitting');
+  neutral('assets/bear/neutral.png'),
+  happy('assets/bear/happy.png'),
+  waving('assets/bear/waving.png'),
+  listening('assets/bear/listening.png'),
+  thinking('assets/bear/thinking.png'),
+  relaxing('assets/bear/relaxing.png'),
+  sleepy('assets/bear/sleepy.png'),
+  reading('assets/bear/reading.png'),
+  exercising('assets/bear/exercising.png'),
+  encouraging('assets/bear/encouraging.png'),
+  celebrating('assets/bear/celebrating.png'),
+  sitting('assets/bear/sitting.png');
 
-  const BearPose(this.assetName);
-  final String assetName;
+  const BearPose(this.asset);
+  final String asset;
 }
 
+/// Canonical pixel-art ENO bear widget (backwards-compatible with existing tests).
 class EnoBear extends StatefulWidget {
   const EnoBear({
     super.key,
+    this.size = 160,
     this.interactive = false,
-    this.size,
     this.pose,
+    this.onPat,
   });
+
+  final double size;
   final bool interactive;
-  final double? size;
   final BearPose? pose;
+  final VoidCallback? onPat;
 
   @override
   State<EnoBear> createState() => _EnoBearState();
 }
 
 class _EnoBearState extends State<EnoBear> {
-  int pats = 0;
+  static const frames = [
+    'assets/bear/idle.png',
+    'assets/bear/happy.png',
+    'assets/bear/hearts.png',
+  ];
+  static const labels = ['ENO', 'ENO smiles', 'ENO sends hearts'];
+  int frame = 0;
+  Timer? reset;
+
+  void _pat() {
+    reset?.cancel();
+    setState(() => frame = frame == 1 ? 2 : 1);
+    widget.onPat?.call();
+    reset = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => frame = 0);
+    });
+  }
+
+  @override
+  void dispose() {
+    reset?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final frame = widget.pose != null && pats == 0
-        ? widget.pose!.assetName
-        : ['idle', 'happy', 'hearts'][pats];
-    final dimension = widget.size ?? (widget.interactive ? 160 : 96);
-    final image = Image.asset(
-      'assets/bear/$frame.png',
-      width: dimension,
-      height: dimension,
-      fit: BoxFit.contain,
+    final assetPath = (widget.pose != null && frame == 0)
+        ? widget.pose!.asset
+        : frames[frame];
+    final sprite = Image.asset(
+      assetPath,
+      width: widget.size,
+      height: widget.size,
       filterQuality: FilterQuality.none,
-      excludeFromSemantics: true,
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
     );
-    if (!widget.interactive) return image;
+    if (!widget.interactive) return sprite;
     return Semantics(
-      label: 'Pat ENO',
-      value: ['Resting', 'ENO smiles', 'ENO sends hearts'][pats],
       button: true,
+      value: labels[frame],
       child: GestureDetector(
-        onTap: () => setState(() => pats = pats % 2 + 1),
-        child: image,
+        behavior: HitTestBehavior.opaque,
+        onTap: _pat,
+        child: sprite,
       ),
     );
   }
+}
+
+/// Expressive Living Mascot renderer backed by [MascotEngine].
+///
+/// Renders crisp nearest-neighbor pixel art with subtle breathing, natural
+/// blinking, real TTS amplitude lip-sync mouth movement, device-tilt lean,
+/// horizontal facing, and state badges (dizzy on stumble, Zzz on sleep).
+class LivingEnoBear extends StatelessWidget {
+  const LivingEnoBear({
+    super.key,
+    this.size = 96,
+    this.engine,
+    this.allowGestures = true,
+    this.onLongPress,
+  });
+
+  final double size;
+  final MascotEngine? engine;
+  final bool allowGestures;
+  final VoidCallback? onLongPress;
+
+  static int _lastTapMs = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final eng = engine ?? MascotEngine.instance;
+    final reduceSystem = MediaQuery.disableAnimationsOf(context);
+
+    return AnimatedBuilder(
+      animation: eng,
+      builder: (context, _) {
+        final reduced = reduceSystem || eng.settings.reducedMotion;
+        final intensity = reduced ? 0.0 : eng.settings.idleAnimationIntensity;
+        final breathScaleY =
+            1.0 + math.sin(eng.breathPhase) * 0.028 * intensity;
+        final breathOffsetY = -math.sin(eng.breathPhase) * 1.6 * intensity;
+        final lean = reduced ? 0.0 : eng.physics.leanRad;
+        final flipX = eng.physics.facingRight ? 1.0 : -1.0;
+        final mouth = eng.mouthOpenness;
+        final isSleeping = eng.state == MascotState.sleeping;
+        final isStumbling =
+            eng.state == MascotState.stumbling ||
+            eng.state == MascotState.surprised;
+
+        Widget visual = Transform(
+          alignment: Alignment.bottomCenter,
+          transform: Matrix4.identity()
+            ..translateByDouble(0.0, breathOffsetY, 0.0, 1.0)
+            ..rotateZ(lean)
+            ..scaleByDouble(flipX, breathScaleY, 1.0, 1.0),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                EnoBear(
+                  size: size,
+                  pose: eng.pose,
+                  interactive: allowGestures,
+                  onPat: allowGestures
+                      ? () {
+                          final now = DateTime.now().millisecondsSinceEpoch;
+                          if (now - _lastTapMs <= 320) {
+                            _lastTapMs = 0;
+                            eng.handleDoubleTap();
+                          } else {
+                            _lastTapMs = now;
+                            eng.handleTap();
+                          }
+                        }
+                      : null,
+                ),
+                // Natural pixel blink overlay (two tiny eyelid pixels)
+                if (eng.isBlinking && !isSleeping)
+                  Positioned.fill(
+                    child: CustomPaint(painter: _PixelBlinkPainter()),
+                  ),
+                // Synchronized pixel mouth overlay during active TTS playback
+                if (mouth > 0.12)
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _PixelMouthPainter(openness: mouth),
+                    ),
+                  ),
+                if (isSleeping)
+                  Positioned(
+                    right: 2,
+                    top: -2,
+                    child: Text(
+                      'zZ',
+                      style: TextStyle(
+                        fontSize: (size * 0.16).clamp(10.0, 18.0),
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFF805334),
+                      ),
+                    ),
+                  ),
+                if (isStumbling)
+                  Positioned(
+                    left: 4,
+                    top: -4,
+                    child: Text(
+                      '✦',
+                      style: TextStyle(
+                        fontSize: (size * 0.18).clamp(11.0, 20.0),
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFFE5B84E),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+
+        if (!allowGestures) return visual;
+
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onLongPress: onLongPress,
+          onHorizontalDragEnd: (details) {
+            if ((details.primaryVelocity ?? 0).abs() > 80) {
+              eng.handleStroke();
+            }
+          },
+          child: visual,
+        );
+      },
+    );
+  }
+}
+
+class _PixelBlinkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final px = size.width / 32.0;
+    final paint = Paint()..color = const Color(0xFF805334);
+    // Covers the canonical 32x32 bear eye positions briefly for a natural blink.
+    canvas.drawRect(Rect.fromLTWH(10 * px, 12 * px, 3 * px, 2 * px), paint);
+    canvas.drawRect(Rect.fromLTWH(19 * px, 12 * px, 3 * px, 2 * px), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelBlinkPainter oldDelegate) => false;
+}
+
+class _PixelMouthPainter extends CustomPainter {
+  const _PixelMouthPainter({required this.openness});
+  final double openness;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final px = size.width / 32.0;
+    final dark = Paint()..color = const Color(0xFF2B1B12);
+    final inner = Paint()..color = const Color(0xFFD46A6A);
+    final h = openness > 0.7 ? 2.4 : 1.3;
+    final w = openness > 0.7 ? 4.0 : 3.0;
+    final left = (16.0 - w / 2.0) * px;
+    final top = 17.5 * px;
+    canvas.drawRect(Rect.fromLTWH(left, top, w * px, h * px), dark);
+    if (openness > 0.65) {
+      canvas.drawRect(
+        Rect.fromLTWH((left + 0.7 * px), (top + 0.8 * px), (w - 1.4) * px, (h - 1.1) * px),
+        inner,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelMouthPainter oldDelegate) =>
+      (oldDelegate.openness - openness).abs() > 0.08;
 }

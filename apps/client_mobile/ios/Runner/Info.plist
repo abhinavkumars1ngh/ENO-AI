@@ -21,6 +21,8 @@
 	<string>ENO connects to your paired Mac for private local model replies.</string>
 	<key>NSCameraUsageDescription</key>
 <string>Show a live preview and take a photo when you tap the shutter.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Allow ENO's interactive bear mascot to react locally on your iPhone to gentle tilt and shake motion.</string>
 <key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

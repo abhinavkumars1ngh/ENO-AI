@@ -1,0 +1,864 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import '../bear.dart';
+import '../eno_voice.dart';
+import 'mascot_dialogue.dart';
+import 'mascot_motion.dart';
+import 'mascot_physics.dart';
+import 'mascot_state_machine.dart';
+import 'mascot_types.dart';
+
+/// Central Living Mascot Engine serving as the single authority for ENO's
+/// character state, sensor fusion, 2D physics, lip-sync, and platform sync.
+class MascotEngine extends ChangeNotifier {
+  MascotEngine._();
+
+  static final MascotEngine instance = MascotEngine._();
+
+  static const _sensorEventChannel = EventChannel('local.eno/mascot_sensors');
+  static const _bridgeChannel = MethodChannel('local.eno/mascot_bridge');
+  static const _settingsStorageKey = 'eno.mascot.settings.v1';
+  static const _storage = FlutterSecureStorage();
+
+  final MascotMotionClassifier motion = MascotMotionClassifier();
+  final MascotPhysicsBody physics = MascotPhysicsBody();
+  final MascotStateMachine stateMachine = MascotStateMachine();
+  final MascotReactionEngine reactions = MascotReactionEngine();
+  final FlutterTts _localTts = FlutterTts();
+
+  MascotSettings _settings = const MascotSettings();
+  MotionUpdate _lastMotion = const MotionUpdate(
+    classification: MotionClassification.still,
+    gravityX: 0.0,
+    gravityY: 9.81,
+    gravityZ: 0.0,
+    linearMagnitude: 0.0,
+    tiltX: 0.0,
+    tiltY: 0.0,
+    intensity: 0.0,
+    direction: 'none',
+    orientationDegrees: 0,
+  );
+
+  StreamSubscription<dynamic>? _sensorSub;
+  Timer? _tickTimer;
+  Timer? _autonomousTimer;
+  int _bubbleExpiresAtMs = 0;
+
+  bool _initialized = false;
+  bool _appActive = true;
+  bool _sensorStreamActive = false;
+  bool _overlayActive = false;
+  bool _userSpeaking = false;
+  bool _assistantSpeaking = false;
+  String _conversationState = 'idle';
+  String _persona = 'Lewis';
+  String? _bubbleText;
+  double _mouthOpenness = 0.0; // 0.0 closed, 0.5 half, 1.0 open
+  bool _isBlinking = false;
+  double _breathPhase = 0.0;
+  double? _walkTargetX;
+  int _eventCounter = 0;
+  int _interactionCount = 0;
+  int _lastTickMs = 0;
+  int _sensorSamplesThisSec = 0;
+  int _sensorHz = 0;
+  int _lastHzCheckMs = 0;
+  int _activeFps = 0;
+
+  MascotSettings get settings => _settings;
+  MascotState get state => stateMachine.state;
+  BearPose get pose => stateMachine.toBearPose();
+  MotionUpdate get lastMotion => _lastMotion;
+  String? get bubbleText => _bubbleText;
+  double get mouthOpenness => _assistantSpeaking ? _mouthOpenness : 0.0;
+  bool get isBlinking => _isBlinking;
+  double get breathPhase => _breathPhase;
+  bool get sensorStreamActive => _sensorStreamActive;
+  bool get overlayActive => _overlayActive;
+  bool get assistantSpeaking => _assistantSpeaking;
+  bool get userSpeaking => _userSpeaking;
+  int get sensorHz => _sensorHz;
+  int get activeFps => _activeFps;
+  String get conversationState => _conversationState;
+
+  int get _nowMs => DateTime.now().millisecondsSinceEpoch;
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+    _initialized = true;
+    try {
+      final raw = await _storage.read(key: _settingsStorageKey);
+      _settings = MascotSettings.decode(raw);
+      physics.resetPosition(toX: _settings.homeX, toY: _settings.homeY);
+    } catch (_) {}
+
+    // Respect system Reduce Motion on iOS if enabled.
+    try {
+      final sysReduced = await _bridgeChannel.invokeMethod<bool>(
+        'isReduceMotionEnabled',
+      );
+      if (sysReduced == true && !_settings.reducedMotion) {
+        _settings = _settings.copyWith(reducedMotion: true);
+      }
+    } catch (_) {}
+
+    _startSimulationLoop();
+    _syncSensorSubscription();
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  void setAppLifecycleActive(bool active) {
+    if (_appActive == active) return;
+    _appActive = active;
+    if (!active) {
+      // Pause sensors and clear transient velocities on background.
+      _stopSensorSubscription();
+      _tickTimer?.cancel();
+      _tickTimer = null;
+      _autonomousTimer?.cancel();
+      _autonomousTimer = null;
+      _bubbleExpiresAtMs = 0;
+      _mouthOpenness = 0.0;
+      unawaited(_syncPlatformSnapshot());
+    } else {
+      _lastTickMs = _nowMs;
+      _startSimulationLoop();
+      _syncSensorSubscription();
+    }
+    notifyListeners();
+  }
+
+  void setPersona(String persona) {
+    _persona = persona;
+  }
+
+  Future<void> updateSettings(MascotSettings next) async {
+    final prevSensors = _settings.sensorsActive;
+    final prevInterval = _settings.sensorIntervalMs;
+    _settings = next;
+    try {
+      await _storage.write(key: _settingsStorageKey, value: next.encode());
+    } catch (_) {}
+
+    if (prevSensors != next.sensorsActive ||
+        prevInterval != next.sensorIntervalMs) {
+      _syncSensorSubscription();
+    }
+    _startSimulationLoop();
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  Future<void> resetPosition() async {
+    physics.resetPosition(toX: 0.5, toY: 0.84);
+    await updateSettings(_settings.copyWith(homeX: 0.5, homeY: 0.84));
+  }
+
+  // ---------------------------------------------------------------- Sensors
+
+  void _syncSensorSubscription() {
+    if (!_appActive || !_settings.sensorsActive) {
+      _stopSensorSubscription();
+      return;
+    }
+    _stopSensorSubscription();
+    final intervalMs = _settings.sensorIntervalMs;
+    if (intervalMs <= 0) return;
+
+    try {
+      _sensorSub = _sensorEventChannel
+          .receiveBroadcastStream({'intervalMs': intervalMs})
+          .listen(
+            (dynamic event) {
+              if (event is Map) {
+                ingestSensorSample(SensorSample.fromMap(event));
+              }
+            },
+            onError: (_) {
+              _sensorStreamActive = false;
+              notifyListeners();
+            },
+          );
+      _sensorStreamActive = true;
+    } catch (_) {
+      _sensorStreamActive = false;
+    }
+  }
+
+  void _stopSensorSubscription() {
+    _sensorSub?.cancel();
+    _sensorSub = null;
+    _sensorStreamActive = false;
+    _sensorHz = 0;
+  }
+
+  /// Processes a real or simulated [SensorSample] through fusion, physics,
+  /// state machine, and reaction engine.
+  void ingestSensorSample(SensorSample sample) {
+    if (!_settings.enabled || !_settings.motionReactionsEnabled) return;
+
+    _sensorSamplesThisSec++;
+    if (sample.timestampMs - _lastHzCheckMs >= 1000) {
+      _sensorHz = _sensorSamplesThisSec;
+      _sensorSamplesThisSec = 0;
+      _lastHzCheckMs = sample.timestampMs;
+    }
+
+    final update = motion.process(
+      sample,
+      sensitivity: _settings.motionSensitivity,
+    );
+    _lastMotion = update;
+
+    if (_settings.reducedMotion) {
+      notifyListeners();
+      return;
+    }
+
+    if (update.shakeTriggered && _settings.shakeReactionsEnabled) {
+      final dirSign = update.direction == 'left' ? -1.0 : 1.0;
+      physics.applyImpulse(dirSign * (0.85 * update.intensity + 0.3), -0.65);
+      _handleTransitionAndEvent(
+        targetState: MascotState.stumbling,
+        durationMs: 1350,
+        nextOnExpiry: MascotState.recovering,
+        eventType: MascotEventType.deviceShaken,
+        source: 'motion_classifier',
+        intensity: update.intensity,
+        direction: update.direction,
+        speechAllowed: true,
+      );
+      return;
+    }
+
+    if (update.rotatedTriggered) {
+      _emitEvent(
+        eventType: MascotEventType.deviceRotated,
+        source: 'motion_classifier',
+        intensity: update.intensity,
+        direction: update.direction,
+        previousState: state,
+        speechAllowed: false,
+      );
+    }
+
+    if (update.joltTriggered && _settings.shakeReactionsEnabled) {
+      final dirSign = update.direction == 'left' ? -1.0 : 1.0;
+      physics.applyImpulse(dirSign * 0.45 * update.intensity, -0.28);
+      _handleTransitionAndEvent(
+        targetState: MascotState.surprised,
+        durationMs: 900,
+        nextOnExpiry: MascotState.recovering,
+        eventType: MascotEventType.characterStumbled,
+        source: 'motion_classifier',
+        intensity: update.intensity,
+        direction: update.direction,
+        speechAllowed: false,
+      );
+      return;
+    }
+
+    if (_settings.tiltPhysicsEnabled &&
+        (update.classification == MotionClassification.tiltedLeft ||
+            update.classification == MotionClassification.tiltedRight)) {
+      final strongTilt = update.tiltX.abs() >= 0.48;
+      final desired = strongTilt ? MascotState.sliding : MascotState.balancing;
+      if (!stateMachine.isAssistantBusy && state != desired) {
+        final prev = state;
+        if (stateMachine.transitionTo(
+          desired,
+          nowMs: sample.timestampMs,
+          durationMs: 650,
+          nextOnExpiry: MascotState.idle,
+        )) {
+          _emitEvent(
+            eventType: MascotEventType.deviceTilted,
+            source: 'motion_classifier',
+            intensity: update.intensity,
+            direction: update.direction,
+            previousState: prev,
+            speechAllowed: false,
+          );
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- Gestures
+
+  void handleTap({double? normalizedX, double? normalizedY}) {
+    if (!_settings.enabled) return;
+    _interactionCount++;
+    if (normalizedX != null) {
+      physics.facingRight = normalizedX >= physics.x;
+    }
+    final waking = state == MascotState.sleeping;
+    _handleTransitionAndEvent(
+      targetState: waking ? MascotState.waking : MascotState.curious,
+      durationMs: waking ? 1500 : 1200,
+      nextOnExpiry: MascotState.idle,
+      eventType: MascotEventType.userTapped,
+      source: 'touch',
+      intensity: 0.4,
+      direction: physics.facingRight ? 'right' : 'left',
+      speechAllowed: waking,
+    );
+  }
+
+  void handleDoubleTap() {
+    if (!_settings.enabled) return;
+    _interactionCount++;
+    physics.applyImpulse(0.0, -0.55);
+    _handleTransitionAndEvent(
+      targetState: MascotState.celebrating,
+      durationMs: 1400,
+      nextOnExpiry: MascotState.idle,
+      eventType: MascotEventType.userDoubleTapped,
+      source: 'touch',
+      intensity: 0.7,
+      direction: 'up',
+      speechAllowed: false,
+    );
+  }
+
+  void handleStroke() {
+    if (!_settings.enabled) return;
+    _interactionCount++;
+    _handleTransitionAndEvent(
+      targetState: MascotState.celebrating,
+      durationMs: 1200,
+      nextOnExpiry: MascotState.idle,
+      eventType: MascotEventType.userTapped,
+      source: 'swipe',
+      intensity: 0.5,
+      direction: 'gentle',
+      speechAllowed: false,
+    );
+  }
+
+  void startDrag(double nx, double ny) {
+    if (!_settings.enabled) return;
+    _walkTargetX = null;
+    physics.startDrag(nx, ny);
+    _handleTransitionAndEvent(
+      targetState: MascotState.surprised,
+      durationMs: null,
+      eventType: MascotEventType.userDragged,
+      source: 'touch_drag',
+      intensity: 0.55,
+      direction: 'lifted',
+      speechAllowed: true,
+    );
+  }
+
+  void updateDrag(double nx, double ny) {
+    if (!_settings.enabled) return;
+    physics.updateDrag(nx, ny);
+    notifyListeners();
+  }
+
+  void endDrag({double releaseVx = 0.0, double releaseVy = 0.0}) {
+    if (!_settings.enabled) return;
+    physics.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+    _handleTransitionAndEvent(
+      targetState: MascotState.falling,
+      durationMs: 900,
+      nextOnExpiry: MascotState.recovering,
+      eventType: MascotEventType.userReleased,
+      source: 'touch_drag',
+      intensity: 0.45,
+      direction: 'down',
+      speechAllowed: false,
+    );
+  }
+
+  // -------------------------------------------------------- Assistant & TTS
+
+  void notifyListening(bool active) {
+    _userSpeaking = active;
+    _conversationState = active ? 'listening' : 'idle';
+    final now = _nowMs;
+    if (active) {
+      _walkTargetX = null;
+      _mouthOpenness = 0.0;
+      _assistantSpeaking = false;
+      final prev = state;
+      stateMachine.transitionTo(MascotState.listening, nowMs: now, force: true);
+      _emitEvent(
+        eventType: MascotEventType.userStartedSpeaking,
+        source: 'voice_pipeline',
+        intensity: 0.8,
+        direction: 'center',
+        previousState: prev,
+        speechAllowed: false,
+      );
+    } else if (state == MascotState.listening) {
+      stateMachine.releaseAssistantState(nowMs: now);
+    }
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  void notifyThinking(bool active, {String? detail}) {
+    _conversationState = active ? 'thinking' : 'idle';
+    final now = _nowMs;
+    if (active) {
+      _mouthOpenness = 0.0;
+      final prev = state;
+      stateMachine.transitionTo(MascotState.processing, nowMs: now, force: true);
+      _emitEvent(
+        eventType: MascotEventType.assistantStartedThinking,
+        source: 'assistant',
+        intensity: 0.7,
+        direction: 'center',
+        previousState: prev,
+        speechAllowed: false,
+        detail: detail,
+      );
+    } else if (state == MascotState.processing) {
+      stateMachine.releaseAssistantState(nowMs: now);
+    }
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  void notifySpeechStarted() {
+    _assistantSpeaking = true;
+    _conversationState = 'speaking';
+    _mouthOpenness = 0.65;
+    final now = _nowMs;
+    final prev = state;
+    stateMachine.transitionTo(MascotState.speaking, nowMs: now, force: true);
+    _emitEvent(
+      eventType: MascotEventType.assistantStartedSpeaking,
+      source: 'tts_pipeline',
+      intensity: 0.8,
+      direction: 'center',
+      previousState: prev,
+      speechAllowed: false,
+    );
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  /// Drives real mouth movement from TTS word-boundary callbacks or PCM amplitude.
+  void notifySpeechAmplitude(double amplitude) {
+    if (!_assistantSpeaking) {
+      _mouthOpenness = 0.0;
+      return;
+    }
+    final target = amplitude.clamp(0.0, 1.0);
+    // Smooth envelope for natural mouth movement.
+    _mouthOpenness = _mouthOpenness * 0.45 + target * 0.55;
+    notifyListeners();
+  }
+
+  /// Word-boundary lip-sync pulse from FlutterTts `setProgressHandler`.
+  void notifySpeechWordProgress(String word) {
+    if (!_assistantSpeaking) return;
+    final trimmed = word.trim();
+    if (trimmed.isEmpty) {
+      notifySpeechAmplitude(0.1);
+      return;
+    }
+    // Open wider on open vowels (a/o/e), medium on others.
+    final hasOpenVowel = RegExp(r'[aoe]', caseSensitive: false).hasMatch(trimmed);
+    notifySpeechAmplitude(hasOpenVowel ? 0.92 : 0.55);
+  }
+
+  void notifySpeechStopped() {
+    _assistantSpeaking = false;
+    _mouthOpenness = 0.0;
+    _conversationState = 'idle';
+    if (state == MascotState.speaking) {
+      stateMachine.releaseAssistantState(nowMs: _nowMs);
+    }
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  void notifyToolRequested(String toolName) {
+    final now = _nowMs;
+    final prev = state;
+    final target = toolName == 'camera'
+        ? MascotState.curious
+        : MascotState.processing;
+    stateMachine.transitionTo(target, nowMs: now, force: true);
+    _emitEvent(
+      eventType: MascotEventType.toolRequested,
+      source: 'tool_router',
+      intensity: 0.6,
+      direction: 'center',
+      previousState: prev,
+      speechAllowed: false,
+      detail: toolName,
+    );
+    notifyListeners();
+  }
+
+  void notifyToolCompleted(String toolName) {
+    _handleTransitionAndEvent(
+      targetState: MascotState.celebrating,
+      durationMs: 1600,
+      nextOnExpiry: MascotState.idle,
+      eventType: MascotEventType.toolCompleted,
+      source: 'tool_router',
+      intensity: 0.7,
+      direction: 'center',
+      speechAllowed: false,
+      detail: toolName,
+    );
+  }
+
+  void notifyToolFailed(String toolName) {
+    _handleTransitionAndEvent(
+      targetState: MascotState.recovering,
+      durationMs: 1600,
+      nextOnExpiry: MascotState.idle,
+      eventType: MascotEventType.toolFailed,
+      source: 'tool_router',
+      intensity: 0.5,
+      direction: 'center',
+      speechAllowed: false,
+      detail: toolName,
+    );
+  }
+
+  void notifyOffline(bool offline) {
+    final now = _nowMs;
+    if (offline) {
+      stateMachine.transitionTo(MascotState.offline, nowMs: now, force: true);
+    } else if (state == MascotState.offline) {
+      stateMachine.transitionTo(MascotState.idle, nowMs: now, force: true);
+    }
+    unawaited(_syncPlatformSnapshot());
+    notifyListeners();
+  }
+
+  /// Returns concise semantic context for the assistant LLM ONLY when a
+  /// meaningful physical/character event happened recently.
+  String? buildAssistantContext() =>
+      reactions.buildAssistantContextSummary(nowMs: _nowMs);
+
+  // ------------------------------------------------ Native Overlay Control
+
+  Future<bool> hasAndroidOverlayPermission() async {
+    try {
+      return await _bridgeChannel.invokeMethod<bool>('hasOverlayPermission') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> requestAndroidOverlayPermission() async {
+    try {
+      await _bridgeChannel.invokeMethod<void>('requestOverlayPermission');
+    } catch (_) {}
+  }
+
+  Future<bool> setAndroidFloatingOverlayEnabled(bool enabled) async {
+    try {
+      final ok =
+          await _bridgeChannel.invokeMethod<bool>(
+            enabled ? 'startFloatingOverlay' : 'stopFloatingOverlay',
+          ) ??
+          false;
+      _overlayActive = enabled && ok;
+      notifyListeners();
+      return ok;
+    } catch (_) {
+      _overlayActive = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------- Simulation Loop
+
+  void _startSimulationLoop() {
+    _tickTimer?.cancel();
+    _autonomousTimer?.cancel();
+    if (!_appActive ||
+        !_settings.enabled ||
+        _settings.performanceMode == MascotPerformanceMode.disabled) {
+      _activeFps = 0;
+      return;
+    }
+
+    final frameMs = switch (_settings.performanceMode) {
+      MascotPerformanceMode.fullInteractive => 33, // ~30 fps
+      MascotPerformanceMode.balanced => 50, // ~20 fps
+      MascotPerformanceMode.batterySaver => 100, // ~10 fps
+      MascotPerformanceMode.animationOnly => 66, // ~15 fps
+      MascotPerformanceMode.disabled => 0,
+    };
+    if (frameMs <= 0) return;
+    _activeFps = (1000 / frameMs).round();
+    _lastTickMs = _nowMs;
+
+    _tickTimer = Timer.periodic(Duration(milliseconds: frameMs), (_) {
+      _stepFrame();
+    });
+
+    // Gentle autonomous wandering in ENO's Space when idle.
+    _autonomousTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+      if (!_settings.enabled ||
+          _settings.reducedMotion ||
+          stateMachine.isAssistantBusy ||
+          state != MascotState.idle ||
+          physics.isDragging) {
+        return;
+      }
+      final points = [0.22, 0.42, 0.58, 0.78];
+      _walkTargetX = points[math.Random().nextInt(points.length)];
+      stateMachine.transitionTo(
+        MascotState.walking,
+        nowMs: _nowMs,
+        durationMs: 2600,
+        nextOnExpiry: MascotState.sitting,
+      );
+    });
+  }
+
+  void _stepFrame() {
+    final now = _nowMs;
+    final dt = ((now - _lastTickMs).clamp(10, 120)) / 1000.0;
+    _lastTickMs = now;
+
+    // 1. Subtle breathing, natural blink cycle, and bubble expiry.
+    _breathPhase = (_breathPhase + dt * 2.1) % (math.pi * 2);
+    final blinkBucket = (now ~/ 160) % 24;
+    _isBlinking = blinkBucket == 0 && state != MascotState.sleeping;
+    if (_bubbleText != null && now >= _bubbleExpiresAtMs) {
+      _bubbleText = null;
+    }
+
+    // 2. Step 2D physics.
+    final stepRes = physics.step(
+      dtSeconds: dt,
+      tiltX: _settings.sensorsActive ? _lastMotion.tiltX : 0.0,
+      tiltY: _settings.sensorsActive ? _lastMotion.tiltY : 1.0,
+      tiltPhysicsEnabled: _settings.tiltPhysicsEnabled && !_settings.reducedMotion,
+      walkTargetX: state == MascotState.walking ? _walkTargetX : null,
+    );
+
+    if (stepRes.hitBoundary && !stateMachine.isAssistantBusy) {
+      _emitEvent(
+        eventType: MascotEventType.characterHitBoundary,
+        source: 'physics',
+        intensity: (stepRes.speed / 1.5).clamp(0.2, 1.0),
+        direction: stepRes.boundaryEdge,
+        previousState: state,
+        speechAllowed: false,
+      );
+    }
+
+    if (stepRes.landed && state == MascotState.falling) {
+      _handleTransitionAndEvent(
+        targetState: MascotState.recovering,
+        durationMs: 900,
+        nextOnExpiry: MascotState.idle,
+        eventType: MascotEventType.characterRecovered,
+        source: 'physics',
+        intensity: 0.4,
+        direction: 'floor',
+        speechAllowed: false,
+      );
+    }
+
+    // 3. Advance state machine timeouts and idle->rest->sleep.
+    final prev = state;
+    final next = stateMachine.tick(now);
+    if (next != null) {
+      if (prev == MascotState.stumbling && next == MascotState.recovering) {
+        _emitEvent(
+          eventType: MascotEventType.characterRecovered,
+          source: 'state_machine',
+          intensity: 0.35,
+          direction: 'center',
+          previousState: prev,
+          speechAllowed: true,
+        );
+      } else if (next == MascotState.sleeping) {
+        _emitEvent(
+          eventType: MascotEventType.idleTimeout,
+          source: 'state_machine',
+          intensity: 0.1,
+          direction: 'none',
+          previousState: prev,
+          speechAllowed: false,
+        );
+      }
+      unawaited(_syncPlatformSnapshot());
+    }
+
+    // Gentle mouth decay between TTS word progress callbacks.
+    if (_assistantSpeaking && _mouthOpenness > 0.18) {
+      _mouthOpenness = (_mouthOpenness - dt * 1.4).clamp(0.18, 1.0);
+    }
+
+    notifyListeners();
+  }
+
+  void _handleTransitionAndEvent({
+    required MascotState targetState,
+    required int? durationMs,
+    MascotState nextOnExpiry = MascotState.idle,
+    required MascotEventType eventType,
+    required String source,
+    required double intensity,
+    required String direction,
+    required bool speechAllowed,
+    String? detail,
+  }) {
+    final prev = state;
+    stateMachine.transitionTo(
+      targetState,
+      nowMs: _nowMs,
+      durationMs: durationMs,
+      nextOnExpiry: nextOnExpiry,
+    );
+    _emitEvent(
+      eventType: eventType,
+      source: source,
+      intensity: intensity,
+      direction: direction,
+      previousState: prev,
+      speechAllowed: speechAllowed,
+      detail: detail,
+    );
+    notifyListeners();
+  }
+
+  void _emitEvent({
+    required MascotEventType eventType,
+    required String source,
+    required double intensity,
+    required String direction,
+    required MascotState previousState,
+    required bool speechAllowed,
+    String? detail,
+  }) {
+    final event = MascotEvent(
+      eventId: 'me-${++_eventCounter}',
+      eventType: eventType,
+      timestampMs: _nowMs,
+      source: source,
+      intensity: intensity,
+      direction: direction,
+      durationMs: 0,
+      previousCharacterState: previousState,
+      currentCharacterState: state,
+      animationState: pose.name,
+      interactionCount: _interactionCount,
+      conversationState: _conversationState,
+      speechAllowed: speechAllowed,
+      detail: detail,
+    );
+
+    final decision = reactions.decide(
+      event: event,
+      settings: _settings,
+      userIsSpeaking: _userSpeaking,
+      assistantIsSpeaking: _assistantSpeaking,
+      now: DateTime.now(),
+    );
+
+    if (decision.shouldTriggerHaptic) {
+      unawaited(HapticFeedback.lightImpact());
+    }
+
+    if (decision.bubbleText != null && decision.bubbleText!.isNotEmpty) {
+      _showBubble(decision.bubbleText!);
+    }
+
+    if (decision.tier == ReactionTier.spokenLocal &&
+        decision.spokenText != null &&
+        decision.spokenText!.isNotEmpty) {
+      unawaited(_speakShortLocalReaction(decision.spokenText!));
+    }
+  }
+
+  void _showBubble(String text) {
+    _bubbleText = text;
+    _bubbleExpiresAtMs = _nowMs + 4000;
+  }
+
+  Future<void> _speakShortLocalReaction(String text) async {
+    if (_userSpeaking || _assistantSpeaking) return;
+    try {
+      await configureEnoVoice(_localTts, persona: _persona);
+      await _localTts.setVolume(_settings.voiceVolume);
+      notifySpeechStarted();
+      _localTts.setProgressHandler((_, _, _, word) {
+        notifySpeechWordProgress(word);
+      });
+      await _localTts.awaitSpeakCompletion(true);
+      await _localTts.speak(text);
+    } catch (_) {
+      // Safe no-op in tests or when TTS is unavailable.
+    } finally {
+      notifySpeechStopped();
+    }
+  }
+
+  /// Pushes the canonical mascot state snapshot to native Android widgets /
+  /// floating overlay and iOS App Group / WidgetKit storage.
+  Future<void> _syncPlatformSnapshot() async {
+    try {
+      await _bridgeChannel.invokeMethod<void>('syncMascotState', {
+        'state': state.name,
+        'pose': pose.name,
+        'bubble': _bubbleText ?? '',
+        'updatedAtMs': _nowMs,
+        'enabled': _settings.enabled,
+      });
+    } catch (_) {
+      // Safe no-op on platforms/tests without native bridge.
+    }
+  }
+
+  // ------------------------------------------------ Developer Debug Helpers
+
+  void simulateShake() {
+    final t = _nowMs;
+    ingestSensorSample(
+      SensorSample(timestampMs: t, ax: 18.0, ay: 9.81, az: 0.0),
+    );
+    ingestSensorSample(
+      SensorSample(timestampMs: t + 140, ax: -18.5, ay: 9.81, az: 0.0),
+    );
+  }
+
+  void simulateTilt(double tiltX) {
+    final gx = (-tiltX * 9.81).clamp(-9.81, 9.81);
+    final gy = math.sqrt((9.81 * 9.81 - gx * gx).clamp(0.0, 96.3));
+    ingestSensorSample(
+      SensorSample(
+        timestampMs: _nowMs,
+        ax: gx,
+        ay: gy,
+        az: 0.0,
+        gravX: gx,
+        gravY: gy,
+        gravZ: 0.0,
+      ),
+    );
+  }
+
+  void simulateSleep() {
+    stateMachine.transitionTo(MascotState.sleeping, nowMs: _nowMs, force: true);
+    notifyListeners();
+  }
+
+  void simulateWake() {
+    handleTap();
+  }
+}

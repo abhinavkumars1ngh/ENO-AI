@@ -13,6 +13,7 @@ import 'cloud.dart';
 import 'eno_voice.dart';
 import 'inference_provider.dart';
 import 'local_shortcut.dart';
+import 'mascot/mascot_engine.dart';
 
 enum AssistVoicePreset {
   lewis('Lewis · British', 'Lewis', 'en-GB', 0.48, 0.94),
@@ -366,9 +367,14 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final toolContext = photo == null
         ? await _gatherAndroidToolContext(trimmed)
         : null;
-    final promptForModel = toolContext == null
+    final mascotContext = MascotEngine.instance.buildAssistantContext();
+    final combinedContext = [
+      if (toolContext != null) '[Live Android context]\n$toolContext',
+      ?mascotContext,
+    ].join('\n\n');
+    final promptForModel = combinedContext.isEmpty
         ? trimmed
-        : '$trimmed\n\n[Live Android context]\n$toolContext';
+        : '$trimmed\n\n$combinedContext';
 
     String answer;
     try {

@@ -103,6 +103,7 @@ import Vision
     PlannerBridge.attach(engineBridge.applicationRegistrar.messenger())
     FitnessBridge.attach(engineBridge.applicationRegistrar.messenger())
     EnoCameraBridge.attach(engineBridge.applicationRegistrar.messenger())
+    EnoMascotBridge.attach(engineBridge.applicationRegistrar.messenger())
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
   }
 }
