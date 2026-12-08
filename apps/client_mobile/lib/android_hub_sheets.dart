@@ -199,10 +199,27 @@ class _AndroidCalendarSheetState extends State<AndroidCalendarSheet> {
                         : 'Allow Calendar access so ENO can view and add Google Calendar events.',
                   ),
                   const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.lock_open_outlined),
-                    label: const Text('Allow Calendar Access'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.lock_open_outlined),
+                        label: const Text('Allow Calendar Access'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          try {
+                            await _androidToolsChannel.invokeMethod<bool>(
+                              'openAppSettings',
+                            );
+                          } catch (_) {}
+                        },
+                        icon: const Icon(Icons.settings_outlined),
+                        label: const Text('Open App Settings'),
+                      ),
+                    ],
                   ),
                 ],
               )
@@ -389,10 +406,27 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                         : 'Connect Google Health Connect so ENO can show your steps, calories, and workouts.',
                   ),
                   const SizedBox(height: 14),
-                  FilledButton.icon(
-                    onPressed: _connectHealth,
-                    icon: const Icon(Icons.favorite_outline),
-                    label: const Text('Connect Google Health'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _connectHealth,
+                        icon: const Icon(Icons.favorite_outline),
+                        label: const Text('Connect Google Health'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          try {
+                            await _androidToolsChannel.invokeMethod<bool>(
+                              'openHealthSettings',
+                            );
+                          } catch (_) {}
+                        },
+                        icon: const Icon(Icons.settings_outlined),
+                        label: const Text('Open Health Settings'),
+                      ),
+                    ],
                   ),
                 ],
               )

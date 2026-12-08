@@ -4,8 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.provider.CalendarContract
+import android.provider.Settings
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
@@ -62,30 +66,75 @@ class EnoAndroidTools(private val activity: Activity) {
                 "readHealth" -> handleReadHealth(result)
                 "getHealthSummary" -> handleGetHealthSummary(result)
                 "requestHealthPermissions" -> handleRequestHealthPermissions(result)
+                "openHealthSettings" -> {
+                    result.success(openHealthSettingsIntent())
+                }
+                "openAppSettings" -> {
+                    openAppSettingsIntent()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
+    private fun openAppSettingsIntent() {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", activity.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+        } catch (_: Exception) {}
+    }
+
+    private fun openHealthSettingsIntent(): Boolean {
+        val candidates = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            candidates.add(
+                Intent("android.health.connect.action.MANAGE_HEALTH_PERMISSIONS").apply {
+                    putExtra(Intent.EXTRA_PACKAGE_NAME, activity.packageName)
+                }
+            )
+        }
+        candidates.add(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS))
+        candidates.add(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", activity.packageName, null)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                activity.startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
     fun onRequestPermissionsResult(code: Int, results: IntArray): Boolean {
-        val granted = results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }
+        val readGranted =
+            activity.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        val writeGranted =
+            activity.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
         if (code == calendarReadCode && pendingCalendarRead != null) {
             val res = pendingCalendarRead!!
             pendingCalendarRead = null
-            if (granted) queryCalendar(res) else res.success("Calendar permission was denied. Enable Calendar access for ENO AI in Android Settings.")
+            if (readGranted) queryCalendar(res) else res.success("Calendar permission was denied. Enable Calendar access for ENO AI in Android Settings.")
             return true
         }
         if (code == calendarStructuredCode && pendingCalendarStructured != null) {
             val res = pendingCalendarStructured!!
             pendingCalendarStructured = null
-            if (granted) {
+            if (readGranted) {
                 queryCalendarStructured(res)
             } else {
                 res.success(
                     mapOf(
                         "granted" to false,
                         "events" to emptyList<Map<String, Any?>>(),
-                        "message" to "Calendar permission was denied. Allow Calendar access for ENO AI in Settings.",
+                        "message" to "Calendar permission was denied. Tap Open App Settings → Permissions → Calendar → Allow.",
                     )
                 )
             }
@@ -94,7 +143,7 @@ class EnoAndroidTools(private val activity: Activity) {
         if (code == calendarWriteCode && pendingCalendarWrite != null) {
             val (call, res) = pendingCalendarWrite!!
             pendingCalendarWrite = null
-            if (granted) insertCalendarEvent(call, res) else res.success("Calendar write permission was denied. Enable Calendar access for ENO AI in Android Settings.")
+            if (readGranted && writeGranted) insertCalendarEvent(call, res) else res.success("Calendar write permission was denied. Enable Calendar access for ENO AI in Android Settings.")
             return true
         }
         return false
@@ -115,69 +164,136 @@ class EnoAndroidTools(private val activity: Activity) {
         } else {
             pendingCalendarStructured = result
             activity.requestPermissions(
-                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                arrayOf(Manifest.permission.READ_CALENDAR),
                 calendarStructuredCode,
             )
         }
     }
 
+    private fun fetchUpcomingEvents(daysAhead: Long, maxItems: Int): Pair<List<Map<String, Any?>>, String> {
+        val now = System.currentTimeMillis()
+        val endLimit = now + daysAhead * 24L * 60L * 60L * 1000L
+        val fmt = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
+        val dayFmt = SimpleDateFormat("EEE, MMM d · All day", Locale.getDefault())
+        val events = mutableListOf<Map<String, Any?>>()
+
+        // 1. Primary path: CalendarContract.Instances (expands recurring Google Calendar events)
+        var primaryError: String? = null
+        try {
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, now)
+            ContentUris.appendId(builder, endLimit)
+            val projection = arrayOf(
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.EVENT_LOCATION,
+                CalendarContract.Instances.ALL_DAY,
+            )
+            activity.contentResolver.query(
+                builder.build(),
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { cursor ->
+                while (cursor.moveToNext() && events.size < maxItems) {
+                    val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
+                    val begin = cursor.getLong(1)
+                    val end = cursor.getLong(2)
+                    val loc = cursor.getString(3)?.takeIf { it.isNotBlank() } ?: ""
+                    val allDay = cursor.getInt(4) == 1
+                    events.add(
+                        mapOf(
+                            "title" to title,
+                            "when" to (if (allDay) dayFmt.format(Date(begin)) else fmt.format(Date(begin))),
+                            "startMillis" to begin,
+                            "endMillis" to end,
+                            "location" to loc,
+                            "allDay" to allDay,
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            primaryError = "${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
+        }
+
+        // 2. Fallback path: CalendarContract.Events directly if Instances returned empty or failed
+        if (events.isEmpty()) {
+            try {
+                val projection = arrayOf(
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART,
+                    CalendarContract.Events.DTEND,
+                    CalendarContract.Events.EVENT_LOCATION,
+                    CalendarContract.Events.ALL_DAY,
+                )
+                val selection =
+                    "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ? AND ${CalendarContract.Events.DELETED} != 1"
+                val args = arrayOf(now.toString(), endLimit.toString())
+                activity.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    "${CalendarContract.Events.DTSTART} ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && events.size < maxItems) {
+                        val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
+                        val begin = cursor.getLong(1)
+                        val end = cursor.getLong(2)
+                        val loc = cursor.getString(3)?.takeIf { it.isNotBlank() } ?: ""
+                        val allDay = cursor.getInt(4) == 1
+                        events.add(
+                            mapOf(
+                                "title" to title,
+                                "when" to (if (allDay) dayFmt.format(Date(begin)) else fmt.format(Date(begin))),
+                                "startMillis" to begin,
+                                "endMillis" to end,
+                                "location" to loc,
+                                "allDay" to allDay,
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                val fallbackErr = "${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
+                return Pair(emptyList(), "Could not read Android Calendar ($fallbackErr).")
+            }
+        }
+
+        if (events.isNotEmpty()) return Pair(events, "")
+
+        // Count synced calendars to give a helpful message when 0 events are found
+        var calCount = 0
+        try {
+            activity.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID),
+                null,
+                null,
+                null,
+            )?.use { c -> calCount = c.count }
+        } catch (_: Exception) {}
+
+        val msg = when {
+            primaryError != null -> "Calendar query error ($primaryError)."
+            calCount == 0 -> "No synced Google/Android calendar accounts found on this phone. Open the Google Calendar app to ensure your account is synced."
+            else -> "Connected ($calCount calendar(s) synced), no upcoming events in the next $daysAhead days."
+        }
+        return Pair(events, msg)
+    }
+
     private fun queryCalendarStructured(result: MethodChannel.Result) {
         scope.launch {
             val payload = withContext(Dispatchers.IO) {
-                try {
-                    val now = System.currentTimeMillis()
-                    val twoWeeksLater = now + 14L * 24L * 60L * 60L * 1000L
-                    val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-                    ContentUris.appendId(builder, now)
-                    ContentUris.appendId(builder, twoWeeksLater)
-
-                    val projection = arrayOf(
-                        CalendarContract.Instances.TITLE,
-                        CalendarContract.Instances.BEGIN,
-                        CalendarContract.Instances.END,
-                        CalendarContract.Instances.EVENT_LOCATION,
-                        CalendarContract.Instances.ALL_DAY,
-                    )
-                    val fmt = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
-                    val dayFmt = SimpleDateFormat("EEE, MMM d · All day", Locale.getDefault())
-                    val events = mutableListOf<Map<String, Any?>>()
-                    activity.contentResolver.query(
-                        builder.build(),
-                        projection,
-                        null,
-                        null,
-                        "${CalendarContract.Instances.BEGIN} ASC",
-                    )?.use { cursor ->
-                        while (cursor.moveToNext() && events.size < 25) {
-                            val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
-                            val begin = cursor.getLong(1)
-                            val end = cursor.getLong(2)
-                            val loc = cursor.getString(3)?.takeIf { it.isNotBlank() } ?: ""
-                            val allDay = cursor.getInt(4) == 1
-                            events.add(
-                                mapOf(
-                                    "title" to title,
-                                    "when" to (if (allDay) dayFmt.format(Date(begin)) else fmt.format(Date(begin))),
-                                    "startMillis" to begin,
-                                    "endMillis" to end,
-                                    "location" to loc,
-                                    "allDay" to allDay,
-                                )
-                            )
-                        }
-                    }
-                    mapOf(
-                        "granted" to true,
-                        "events" to events,
-                        "message" to if (events.isEmpty()) "No upcoming events in the next 14 days." else "",
-                    )
-                } catch (e: Exception) {
-                    mapOf(
-                        "granted" to true,
-                        "events" to emptyList<Map<String, Any?>>(),
-                        "message" to "Could not read Android Calendar (${e.javaClass.simpleName}).",
-                    )
-                }
+                val (events, msg) = fetchUpcomingEvents(daysAhead = 14L, maxItems = 25)
+                mapOf(
+                    "granted" to true,
+                    "events" to events,
+                    "message" to msg,
+                )
             }
             result.success(payload)
         }
@@ -186,46 +302,17 @@ class EnoAndroidTools(private val activity: Activity) {
     private fun queryCalendar(result: MethodChannel.Result) {
         scope.launch {
             val summary = withContext(Dispatchers.IO) {
-                try {
-                    val now = System.currentTimeMillis()
-                    val weekLater = now + 7L * 24L * 60L * 60L * 1000L
-                    val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-                    ContentUris.appendId(builder, now)
-                    ContentUris.appendId(builder, weekLater)
-
-                    val projection = arrayOf(
-                        CalendarContract.Instances.TITLE,
-                        CalendarContract.Instances.BEGIN,
-                        CalendarContract.Instances.EVENT_LOCATION,
-                    )
-                    val fmt = SimpleDateFormat("EEE MMM d, h:mm a", Locale.getDefault())
-                    val items = mutableListOf<String>()
-                    activity.contentResolver.query(
-                        builder.build(),
-                        projection,
-                        null,
-                        null,
-                        "${CalendarContract.Instances.BEGIN} ASC",
-                    )?.use { cursor ->
-                        while (cursor.moveToNext() && items.size < 12) {
-                            val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)"
-                            val begin = cursor.getLong(1)
-                            val loc = cursor.getString(2)?.takeIf { it.isNotBlank() }
-                            val line = if (loc != null) {
-                                "- $title (${fmt.format(Date(begin))}, $loc)"
-                            } else {
-                                "- $title (${fmt.format(Date(begin))})"
-                            }
-                            items.add(line)
-                        }
+                val (events, msg) = fetchUpcomingEvents(daysAhead = 7L, maxItems = 12)
+                if (events.isEmpty()) {
+                    msg.ifEmpty { "No upcoming calendar events found for the next 7 days." }
+                } else {
+                    val lines = events.map { e ->
+                        val title = e["title"] as? String ?: "(Untitled)"
+                        val whenStr = e["when"] as? String ?: ""
+                        val loc = e["location"] as? String ?: ""
+                        if (loc.isNotEmpty()) "- $title ($whenStr, $loc)" else "- $title ($whenStr)"
                     }
-                    if (items.isEmpty()) {
-                        "No upcoming calendar events found for the next 7 days."
-                    } else {
-                        "Upcoming Google/Android Calendar events (next 7 days):\n" + items.joinToString("\n")
-                    }
-                } catch (e: Exception) {
-                    "Could not read Android Calendar (${e.javaClass.simpleName})."
+                    "Upcoming Google/Android Calendar events (next 7 days):\n" + lines.joinToString("\n")
                 }
             }
             result.success(summary)
@@ -275,7 +362,7 @@ class EnoAndroidTools(private val activity: Activity) {
                         "Could not add '$title' to your calendar."
                     }
                 } catch (e: Exception) {
-                    "Could not create calendar event (${e.javaClass.simpleName})."
+                    "Could not create calendar event (${e.javaClass.simpleName}: ${e.message ?: ""})."
                 }
             }
             result.success(outcome)
@@ -286,7 +373,7 @@ class EnoAndroidTools(private val activity: Activity) {
         try {
             val status = HealthConnectClient.getSdkStatus(activity)
             if (status != HealthConnectClient.SDK_AVAILABLE) {
-                result.success(false)
+                result.success(openHealthSettingsIntent())
                 return
             }
             val contract = PermissionController.createRequestPermissionResultContract()
@@ -294,7 +381,7 @@ class EnoAndroidTools(private val activity: Activity) {
             activity.startActivityForResult(permIntent, healthPermCode)
             result.success(true)
         } catch (_: Exception) {
-            result.success(false)
+            result.success(openHealthSettingsIntent())
         }
     }
 
@@ -310,7 +397,7 @@ class EnoAndroidTools(private val activity: Activity) {
                             "steps" to 0,
                             "calories" to 0,
                             "workouts" to emptyList<Map<String, Any?>>(),
-                            "message" to "Google Health Connect is not installed or unavailable on this phone. Install Health Connect from the Play Store.",
+                            "message" to "Google Health Connect is not installed or needs an update. Install or enable Health Connect in Android Settings / Play Store.",
                         )
                     )
                     return@launch
@@ -319,7 +406,8 @@ class EnoAndroidTools(private val activity: Activity) {
                 val granted = withContext(Dispatchers.IO) {
                     client.permissionController.getGrantedPermissions()
                 }
-                if (!granted.containsAll(healthPermissions)) {
+                val hasSteps = granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
+                if (!hasSteps) {
                     result.success(
                         mapOf(
                             "sdkAvailable" to true,
@@ -327,7 +415,7 @@ class EnoAndroidTools(private val activity: Activity) {
                             "steps" to 0,
                             "calories" to 0,
                             "workouts" to emptyList<Map<String, Any?>>(),
-                            "message" to "Tap Connect Google Health below to allow Steps, Calories, and Exercise.",
+                            "message" to "Tap Connect Google Health (or Open Health Settings) to allow Steps, Calories, and Exercise for ENO AI, then tap Refresh.",
                         )
                     )
                     return@launch
@@ -336,31 +424,37 @@ class EnoAndroidTools(private val activity: Activity) {
                     val zone = ZoneId.systemDefault()
                     val startOfDay = LocalDate.now(zone).atStartOfDay(zone).toInstant()
                     val now = Instant.now()
+                    val metrics = mutableSetOf<androidx.health.connect.client.aggregate.AggregateMetric<*>>(
+                        StepsRecord.COUNT_TOTAL,
+                    )
+                    if (granted.contains(HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class))) {
+                        metrics.add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
+                    }
                     val agg = client.aggregate(
                         AggregateRequest(
-                            metrics = setOf(
-                                StepsRecord.COUNT_TOTAL,
-                                TotalCaloriesBurnedRecord.ENERGY_TOTAL,
-                            ),
+                            metrics = metrics,
                             timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
                         )
                     )
                     val steps = (agg[StepsRecord.COUNT_TOTAL] ?: 0L).toInt()
                     val kcal = agg[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt() ?: 0
                     val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-                    val sessions = client.readRecords(
-                        ReadRecordsRequest(
-                            recordType = ExerciseSessionRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
-                        )
-                    ).records
-                    val workouts = sessions.map { rec ->
-                        val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().coerceAtLeast(1).toInt()
-                        mapOf(
-                            "title" to (rec.title?.takeIf { it.isNotBlank() } ?: "Workout"),
-                            "when" to fmt.format(Date.from(rec.startTime)),
-                            "durationMin" to mins,
-                        )
+                    val workouts = if (granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
+                        client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = ExerciseSessionRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                            )
+                        ).records.map { rec ->
+                            val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().coerceAtLeast(1).toInt()
+                            mapOf(
+                                "title" to (rec.title?.takeIf { it.isNotBlank() } ?: "Workout"),
+                                "when" to fmt.format(Date.from(rec.startTime)),
+                                "durationMin" to mins,
+                            )
+                        }
+                    } else {
+                        emptyList()
                     }
                     mapOf(
                         "sdkAvailable" to true,
@@ -380,7 +474,7 @@ class EnoAndroidTools(private val activity: Activity) {
                         "steps" to 0,
                         "calories" to 0,
                         "workouts" to emptyList<Map<String, Any?>>(),
-                        "message" to "Could not read Google Health Connect (${e.javaClass.simpleName}).",
+                        "message" to "Could not read Google Health Connect (${e.javaClass.simpleName}: ${e.message ?: ""}).",
                     )
                 )
             }
@@ -401,10 +495,8 @@ class EnoAndroidTools(private val activity: Activity) {
                 val granted = withContext(Dispatchers.IO) {
                     client.permissionController.getGrantedPermissions()
                 }
-                if (!granted.containsAll(healthPermissions)) {
-                    val contract = PermissionController.createRequestPermissionResultContract()
-                    val permIntent = contract.createIntent(activity, healthPermissions)
-                    activity.startActivityForResult(permIntent, healthPermCode)
+                if (!granted.contains(HealthPermission.getReadPermission(StepsRecord::class))) {
+                    openHealthSettingsIntent()
                     result.success(
                         "Opened Google Health Connect permissions. Allow Steps, Calories, and Exercise for ENO AI, then ask again."
                     )
