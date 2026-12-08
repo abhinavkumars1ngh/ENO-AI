@@ -192,9 +192,6 @@ class EnoAndroidTools(private val activity: Activity) {
 
         var primaryError: String? = null
         try {
-            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            ContentUris.appendId(builder, now)
-            ContentUris.appendId(builder, endLimit)
             val projection = arrayOf(
                 CalendarContract.Instances.TITLE,
                 CalendarContract.Instances.BEGIN,
@@ -202,14 +199,13 @@ class EnoAndroidTools(private val activity: Activity) {
                 CalendarContract.Instances.EVENT_LOCATION,
                 CalendarContract.Instances.ALL_DAY,
             )
-            activity.contentResolver.query(
-                builder.build(),
+            CalendarContract.Instances.query(
+                activity.contentResolver,
                 projection,
-                null,
-                null,
-                "${CalendarContract.Instances.BEGIN} ASC",
+                now,
+                endLimit,
             )?.use { cursor ->
-                while (cursor.moveToNext() && events.size < maxItems) {
+                while (cursor.moveToNext()) {
                     val title = if (cursor.isNull(0)) "(Untitled)" else (cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "(Untitled)")
                     val begin = if (cursor.isNull(1)) now else cursor.getLong(1)
                     val end = if (cursor.isNull(2)) begin else cursor.getLong(2)
@@ -241,7 +237,7 @@ class EnoAndroidTools(private val activity: Activity) {
                     CalendarContract.Events.ALL_DAY,
                 )
                 val selection =
-                    "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ? AND ${CalendarContract.Events.DELETED} != 1"
+                    "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?"
                 val args = arrayOf(now.toString(), endLimit.toString())
                 activity.contentResolver.query(
                     CalendarContract.Events.CONTENT_URI,
@@ -274,7 +270,12 @@ class EnoAndroidTools(private val activity: Activity) {
             }
         }
 
-        if (events.isNotEmpty()) return Pair(events, "")
+        if (events.isNotEmpty()) {
+            val sorted = events
+                .sortedBy { (it["startMillis"] as? Long) ?: 0L }
+                .take(maxItems)
+            return Pair(sorted, "")
+        }
 
         var calCount = 0
         try {
