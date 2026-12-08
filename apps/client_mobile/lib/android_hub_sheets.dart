@@ -303,8 +303,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   bool _loading = true;
   bool _sdkAvailable = true;
   bool _granted = false;
-  int _steps = 0;
-  int _calories = 0;
+  Map<String, dynamic> _data = const {};
   String _message = '';
   List<Map<String, dynamic>> _workouts = const [];
 
@@ -323,13 +322,13 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
               'getHealthSummary',
             );
       if (!mounted) return;
-      final wRaw = (raw?['workouts'] as List?) ?? const [];
+      final map = raw ?? const <String, dynamic>{};
+      final wRaw = (map['workouts'] as List?) ?? const [];
       setState(() {
-        _sdkAvailable = raw?['sdkAvailable'] != false;
-        _granted = raw?['granted'] == true;
-        _steps = (raw?['steps'] as int?) ?? 0;
-        _calories = (raw?['calories'] as int?) ?? 0;
-        _message = (raw?['message'] as String?) ?? '';
+        _data = map;
+        _sdkAvailable = map['sdkAvailable'] != false;
+        _granted = map['granted'] == true;
+        _message = (map['message'] as String?) ?? '';
         _workouts = wRaw
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
@@ -358,186 +357,302 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     if (!mounted) return;
     setState(() {
       _message =
-          'Grant Steps, Calories, and Exercise in Google Health Connect, then tap Refresh.';
+          'Grant the Health Connect categories you want to share with ENO AI, then tap Refresh.';
     });
+  }
+
+  Widget _metricPill(BuildContext context, String label, String value) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final steps = (_data['steps'] as int?) ?? 0;
+    final calories = (_data['calories'] as int?) ?? 0;
+    final distanceKm = (_data['distanceKm'] as num?)?.toDouble() ?? 0.0;
+    final floors = (_data['floors'] as num?)?.toDouble() ?? 0.0;
+    final sleepMinutes = (_data['sleepMinutes'] as int?) ?? 0;
+    final heartRateBpm = _data['heartRateBpm'] as int?;
+    final restingHrBpm = _data['restingHrBpm'] as int?;
+    final hrvMs = _data['hrvMs'] as int?;
+    final spo2Pct = _data['spo2Pct'] as int?;
+    final bloodPressure = _data['bloodPressure'] as String?;
+    final bloodGlucoseMmol = (_data['bloodGlucoseMmol'] as num?)?.toDouble();
+    final respiratoryRate = (_data['respiratoryRate'] as num?)?.toDouble();
+    final bodyTempC = (_data['bodyTempC'] as num?)?.toDouble();
+    final waterMl = (_data['waterMl'] as int?) ?? 0;
+    final intakeKcal = (_data['intakeKcal'] as int?) ?? 0;
+    final proteinG = (_data['proteinG'] as int?) ?? 0;
+    final carbsG = (_data['carbsG'] as int?) ?? 0;
+    final fatG = (_data['fatG'] as int?) ?? 0;
+    final weightKg = (_data['weightKg'] as num?)?.toDouble();
+    final heightCm = _data['heightCm'] as int?;
+    final bodyFatPct = (_data['bodyFatPct'] as num?)?.toDouble();
+    final cycleNote = _data['cycleNote'] as String?;
+
     final stepGoal = 10000;
-    final progress = (_steps / stepGoal).clamp(0.0, 1.0);
+    final progress = (steps / stepGoal).clamp(0.0, 1.0);
+
+    final vitalChips = <Widget>[
+      if (heartRateBpm != null) _metricPill(context, 'Heart rate', '$heartRateBpm bpm'),
+      if (restingHrBpm != null) _metricPill(context, 'Resting HR', '$restingHrBpm bpm'),
+      if (hrvMs != null) _metricPill(context, 'HRV', '$hrvMs ms'),
+      if (spo2Pct != null) _metricPill(context, 'SpO2', '$spo2Pct%'),
+      if (bloodPressure != null) _metricPill(context, 'Blood pressure', bloodPressure),
+      if (bloodGlucoseMmol != null)
+        _metricPill(context, 'Glucose', '$bloodGlucoseMmol mmol/L'),
+      if (respiratoryRate != null)
+        _metricPill(context, 'Resp rate', '$respiratoryRate/min'),
+      if (bodyTempC != null) _metricPill(context, 'Body temp', '$bodyTempC°C'),
+    ];
+
+    final extraChips = <Widget>[
+      if (distanceKm > 0) _metricPill(context, 'Distance', '$distanceKm km'),
+      if (floors > 0) _metricPill(context, 'Floors', '$floors'),
+      if (sleepMinutes > 0)
+        _metricPill(
+          context,
+          'Sleep (24h)',
+          '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m',
+        ),
+      if (waterMl > 0) _metricPill(context, 'Water', '$waterMl mL'),
+      if (intakeKcal > 0)
+        _metricPill(
+          context,
+          'Nutrition',
+          '$intakeKcal kcal · ${proteinG}g P / ${carbsG}g C / ${fatG}g F',
+        ),
+      if (weightKg != null) _metricPill(context, 'Weight', '$weightKg kg'),
+      if (heightCm != null) _metricPill(context, 'Height', '$heightCm cm'),
+      if (bodyFatPct != null) _metricPill(context, 'Body fat', '$bodyFatPct%'),
+    ];
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 520),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.directions_walk, color: cs.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Google Health Fitness',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Refresh fitness',
-                  onPressed: _loading ? null : _load,
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 32),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (!_sdkAvailable)
-              Text(
-                _message.isNotEmpty
-                    ? _message
-                    : 'Install Google Health Connect from the Play Store to view steps and workouts here.',
-              )
-            else if (!_granted)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _message.isNotEmpty
-                        ? _message
-                        : 'Connect Google Health Connect so ENO can show your steps, calories, and workouts.',
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: _connectHealth,
-                        icon: const Icon(Icons.favorite_outline),
-                        label: const Text('Connect Google Health'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          try {
-                            await _androidToolsChannel.invokeMethod<bool>(
-                              'openHealthSettings',
-                            );
-                          } catch (_) {}
-                        },
-                        icon: const Icon(Icons.settings_outlined),
-                        label: const Text('Open Health Settings'),
-                      ),
-                    ],
-                  ),
-                ],
-              )
-            else ...[
+        constraints: const BoxConstraints(maxHeight: 560),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Row(
                 children: [
+                  Icon(Icons.directions_walk, color: cs.primary),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Card(
-                      elevation: 0,
-                      color: cs.primaryContainer.withValues(alpha: 0.45),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Steps today',
-                              style: Theme.of(context).textTheme.labelMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '$_steps',
-                              style: Theme.of(context).textTheme.headlineMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 6),
-                            LinearProgressIndicator(value: progress),
-                          ],
-                        ),
+                    child: Text(
+                      'Google Health Fitness',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Card(
-                      elevation: 0,
-                      color: cs.secondaryContainer.withValues(alpha: 0.45),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Calories burned',
-                              style: Theme.of(context).textTheme.labelMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '$_calories kcal',
-                              style: Theme.of(context).textTheme.headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${_workouts.length} workout(s) today',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  IconButton(
+                    tooltip: 'Manage Health permissions',
+                    onPressed: _connectHealth,
+                    icon: const Icon(Icons.tune),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh fitness',
+                    onPressed: _loading ? null : _load,
+                    icon: const Icon(Icons.refresh),
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              Text(
-                'Workouts today',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              if (_workouts.isEmpty)
-                Text(
-                  'No workouts logged in Google Health Connect today.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: cs.onSurfaceVariant,
-                  ),
+              const SizedBox(height: 12),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 32),
+                  child: Center(child: CircularProgressIndicator()),
                 )
-              else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: _workouts.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) {
-                      final w = _workouts[i];
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.fitness_center),
-                        title: Text((w['title'] as String?) ?? 'Workout'),
-                        subtitle: Text(
-                          '${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min',
+              else if (!_sdkAvailable)
+                Text(
+                  _message.isNotEmpty
+                      ? _message
+                      : 'Install Google Health Connect from the Play Store to view health data here.',
+                )
+              else if (!_granted)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _message.isNotEmpty
+                          ? _message
+                          : 'Connect Google Health Connect so ENO can show your Activity, Sleep, Vitals, Nutrition, Body, and Cycle data.',
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _connectHealth,
+                          icon: const Icon(Icons.favorite_outline),
+                          label: const Text('Connect Google Health'),
                         ),
-                      );
-                    },
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            try {
+                              await _androidToolsChannel.invokeMethod<bool>(
+                                'openHealthSettings',
+                              );
+                            } catch (_) {}
+                          },
+                          icon: const Icon(Icons.settings_outlined),
+                          label: const Text('Open Health Settings'),
+                        ),
+                      ],
+                    ),
+                  ],
+                )
+              else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Card(
+                        elevation: 0,
+                        color: cs.primaryContainer.withValues(alpha: 0.45),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Steps today',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '$steps',
+                                style: Theme.of(context).textTheme.headlineMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(value: progress),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Card(
+                        elevation: 0,
+                        color: cs.secondaryContainer.withValues(alpha: 0.45),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Calories burned',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '$calories kcal',
+                                style: Theme.of(context).textTheme.headlineSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${_workouts.length} workout(s) today',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (extraChips.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Activity, Sleep, Nutrition & Body',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 8, children: extraChips),
+                ],
+                if (vitalChips.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    'Vitals',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 8, children: vitalChips),
+                ],
+                if (cycleNote != null && cycleNote.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    cycleNote,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Text(
+                  'Workouts today',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
+                const SizedBox(height: 6),
+                if (_workouts.isEmpty)
+                  Text(
+                    'No workouts logged in Google Health Connect today.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  for (final w in _workouts)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.fitness_center),
+                      title: Text((w['title'] as String?) ?? 'Workout'),
+                      subtitle: Text(
+                        '${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min',
+                      ),
+                    ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

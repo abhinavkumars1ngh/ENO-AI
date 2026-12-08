@@ -778,6 +778,29 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         rootBundle.loadString('assets/prompts/modes/${mode.toLowerCase()}.txt'),
       ]);
       if (!mounted || turn != work) return;
+      String? androidLiveContext;
+      if (defaultTargetPlatform == TargetPlatform.android && decision == null) {
+        final notes = <String>[];
+        try {
+          const ch = MethodChannel('local.eno/android_tools');
+          if (RegExp(
+            r'\b(?:steps?|walk(?:ed|ing)?|distance|floors?|calories?|kcal|workout|workouts|exercise|fitness|health|active|sleep|slept|heart\s*rate|bpm|hrv|resting\s*hr|blood\s*pressure|bp|spo2|oxygen|glucose|blood\s*sugar|respiratory|temperature|weight|body\s*fat|bmi|height|water|hydration|nutrition|protein|carbs?|macros?|cycle|period|vitals?|wellness)\b',
+            caseSensitive: false,
+          ).hasMatch(draft)) {
+            final h = await ch.invokeMethod<String>('readHealth');
+            if (h != null && h.isNotEmpty) notes.add(h);
+          }
+          if (RegExp(
+            r'\b(?:calendar|schedule|agenda|meetings?|events?|appointments?)\b',
+            caseSensitive: false,
+          ).hasMatch(draft)) {
+            final c = await ch.invokeMethod<String>('readCalendar');
+            if (c != null && c.isNotEmpty) notes.add(c);
+          }
+        } catch (_) {}
+        if (notes.isNotEmpty) androidLiveContext = notes.join('\n');
+      }
+      if (!mounted || turn != work) return;
       final answer = await work.send(
         keyValue,
         decision?.photo == null ? model : provider.photoModel(model),
@@ -785,11 +808,15 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           persona,
           mode,
           history,
-          draft,
+          androidLiveContext == null
+              ? draft
+              : '$draft\n\n[Live Android context]\n$androidLiveContext',
           instructions: [
             ...prompts,
             if (defaultTargetPlatform == TargetPlatform.iOS)
               'Eno on iPhone can analyse locally logged steps, workouts and nutrition and offer suggestions through the local Apple Health Fitness tracker. For personal step readings direct the user to Fitness. Never invent readings.',
+            if (defaultTargetPlatform == TargetPlatform.android)
+              'When live Google Health Connect or Google Calendar context is provided, answer using those real numbers directly and never invent readings.',
           ].join('\n'),
           photo: decision?.photo,
           allowCameraRequest: decision == null,

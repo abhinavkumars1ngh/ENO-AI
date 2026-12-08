@@ -33,7 +33,7 @@ enum AssistVoicePreset {
 }
 
 final _healthQuery = RegExp(
-  r'\b(?:steps?|walk(?:ed|ing)?|calories?|kcal|workout|workouts|exercise|fitness|health|active)\b',
+  r'\b(?:steps?|walk(?:ed|ing)?|distance|floors?|calories?|kcal|workout|workouts|exercise|fitness|health|active|sleep|slept|heart\s*rate|bpm|hrv|resting\s*hr|blood\s*pressure|bp|spo2|oxygen|glucose|blood\s*sugar|respiratory|temperature|weight|body\s*fat|bmi|height|water|hydration|nutrition|protein|carbs?|macros?|cycle|period|vitals?|wellness)\b',
   caseSensitive: false,
 );
 
