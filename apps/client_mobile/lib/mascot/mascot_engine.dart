@@ -60,6 +60,12 @@ class MascotEngine extends ChangeNotifier {
   String? _bubbleText;
   double _mouthOpenness = 0.0; // 0.0 closed, 0.5 half, 1.0 open
   bool _isBlinking = false;
+  int _nextBlinkAtMs = 0;
+  int _blinkEndsAtMs = 0;
+  int _pettedUntilMs = 0;
+  double _gazeX = 0.0; // -1.0 left .. 1.0 right (touch/spontaneous look)
+  double _gazeY = 0.0; // -1.0 up .. 1.0 down
+  double _headTiltRad = 0.0;
   double _breathPhase = 0.0;
   double? _walkTargetX;
   int _eventCounter = 0;
@@ -69,6 +75,7 @@ class MascotEngine extends ChangeNotifier {
   int _sensorHz = 0;
   int _lastHzCheckMs = 0;
   int _activeFps = 0;
+  final math.Random _rng = math.Random();
 
   MascotSettings get settings => _settings;
   MascotState get state => stateMachine.state;
@@ -77,6 +84,10 @@ class MascotEngine extends ChangeNotifier {
   String? get bubbleText => _bubbleText;
   double get mouthOpenness => _assistantSpeaking ? _mouthOpenness : 0.0;
   bool get isBlinking => _isBlinking;
+  bool get isBeingPetted => _nowMs < _pettedUntilMs;
+  double get gazeX => _gazeX;
+  double get gazeY => _gazeY;
+  double get headTiltRad => _headTiltRad;
   double get breathPhase => _breathPhase;
   bool get sensorStreamActive => _sensorStreamActive;
   bool get overlayActive => _overlayActive;
@@ -297,8 +308,26 @@ class MascotEngine extends ChangeNotifier {
     _interactionCount++;
     if (normalizedX != null) {
       physics.facingRight = normalizedX >= physics.x;
+      _gazeX = ((normalizedX - 0.5) * 2.0).clamp(-1.0, 1.0);
     }
+    if (normalizedY != null) {
+      _gazeY = ((normalizedY - 0.5) * 2.0).clamp(-1.0, 1.0);
+    }
+    _pettedUntilMs = _nowMs + 1600;
     final waking = state == MascotState.sleeping;
+    // Never interrupt active listening/processing/speaking on a gentle bear tap.
+    if (stateMachine.isAssistantBusy) {
+      _emitEvent(
+        eventType: MascotEventType.userTapped,
+        source: 'touch',
+        intensity: 0.4,
+        direction: _gazeX >= 0 ? 'right' : 'left',
+        previousState: state,
+        speechAllowed: false,
+      );
+      notifyListeners();
+      return;
+    }
     _handleTransitionAndEvent(
       targetState: waking ? MascotState.waking : MascotState.curious,
       durationMs: waking ? 1500 : 1200,
@@ -311,9 +340,64 @@ class MascotEngine extends ChangeNotifier {
     );
   }
 
+  /// Gently tracks the user's touch position via subtle eye/head movement.
+  void trackTouch(double localNormalizedX, double localNormalizedY) {
+    if (!_settings.enabled || _settings.reducedMotion) return;
+    _gazeX = ((localNormalizedX - 0.5) * 2.0).clamp(-1.0, 1.0);
+    _gazeY = ((localNormalizedY - 0.5) * 2.0).clamp(-1.0, 1.0);
+    _headTiltRad = (_gazeX * 0.14).clamp(-0.16, 0.16);
+    notifyListeners();
+  }
+
+  /// Gently reflects conversational emotional tone without over-triggering.
+  void applyEmotionalContextFromText(String text, {bool isError = false}) {
+    if (!_settings.enabled) return;
+    final now = _nowMs;
+    if (isError) {
+      stateMachine.transitionTo(
+        MascotState.recovering,
+        nowMs: now,
+        durationMs: 1800,
+        nextOnExpiry: MascotState.idle,
+        force: !stateMachine.isAssistantBusy,
+      );
+      notifyListeners();
+      return;
+    }
+    final lower = text.toLowerCase();
+    if (RegExp(r'\b(congrats|awesome|great job|done|saved|added|celebrat|happy)\b')
+        .hasMatch(lower)) {
+      if (!stateMachine.isAssistantBusy) {
+        stateMachine.transitionTo(
+          MascotState.celebrating,
+          nowMs: now,
+          durationMs: 1700,
+          nextOnExpiry: MascotState.idle,
+        );
+      }
+    } else if (RegExp(r'\b(not sure|could you clarify|which one|did you mean|\?)\b')
+        .hasMatch(lower)) {
+      _headTiltRad = 0.12;
+      if (!stateMachine.isAssistantBusy) {
+        stateMachine.transitionTo(
+          MascotState.curious,
+          nowMs: now,
+          durationMs: 1500,
+          nextOnExpiry: MascotState.idle,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
   void handleDoubleTap() {
     if (!_settings.enabled) return;
     _interactionCount++;
+    _pettedUntilMs = _nowMs + 1800;
+    if (stateMachine.isAssistantBusy) {
+      notifyListeners();
+      return;
+    }
     physics.applyImpulse(0.0, -0.55);
     _handleTransitionAndEvent(
       targetState: MascotState.celebrating,
@@ -330,6 +414,11 @@ class MascotEngine extends ChangeNotifier {
   void handleStroke() {
     if (!_settings.enabled) return;
     _interactionCount++;
+    _pettedUntilMs = _nowMs + 2000;
+    if (stateMachine.isAssistantBusy) {
+      notifyListeners();
+      return;
+    }
     _handleTransitionAndEvent(
       targetState: MascotState.celebrating,
       durationMs: 1200,
@@ -632,10 +721,30 @@ class MascotEngine extends ChangeNotifier {
     final dt = ((now - _lastTickMs).clamp(10, 120)) / 1000.0;
     _lastTickMs = now;
 
-    // 1. Subtle breathing, natural blink cycle, and bubble expiry.
+    // 1. Subtle breathing, organic irregular blink cycle, gentle gaze decay, and bubble expiry.
     _breathPhase = (_breathPhase + dt * 2.1) % (math.pi * 2);
-    final blinkBucket = (now ~/ 160) % 24;
-    _isBlinking = blinkBucket == 0 && state != MascotState.sleeping;
+    if (state == MascotState.sleeping) {
+      _isBlinking = false;
+    } else if (_nextBlinkAtMs == 0) {
+      _nextBlinkAtMs = now + 2200 + _rng.nextInt(3200);
+    } else if (now >= _nextBlinkAtMs && !_isBlinking) {
+      _isBlinking = true;
+      _blinkEndsAtMs = now + 135;
+    } else if (_isBlinking && now >= _blinkEndsAtMs) {
+      _isBlinking = false;
+      _nextBlinkAtMs = now + 2400 + _rng.nextInt(3600);
+    }
+
+    // Gentle organic head tilt & gaze return toward neutral.
+    final targetTilt = state == MascotState.curious
+        ? 0.12
+        : state == MascotState.processing
+        ? -0.05
+        : 0.0;
+    _headTiltRad += (targetTilt - _headTiltRad) * (dt * 3.5).clamp(0.0, 1.0);
+    _gazeX *= math.pow(0.94, dt * 30.0).toDouble();
+    _gazeY *= math.pow(0.94, dt * 30.0).toDouble();
+
     if (_bubbleText != null && now >= _bubbleExpiresAtMs) {
       _bubbleText = null;
     }

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -14,6 +14,7 @@ import 'eno_voice.dart';
 import 'inference_provider.dart';
 import 'local_shortcut.dart';
 import 'mascot/mascot_engine.dart';
+import 'mascot/mascot_types.dart';
 
 enum AssistVoicePreset {
   lewis('Lewis · British', 'Lewis', 'en-GB', 0.48, 0.94),
@@ -34,6 +35,17 @@ enum AssistVoicePreset {
   final double pitch;
 }
 
+/// Visual layout modes of ENO's Dynamic Island presentation layer.
+/// The living mascot remains the exact same widget instance across all modes.
+enum DynamicIslandMode {
+  expandedListening,
+  compactThinking,
+  expandedSpeaking,
+  collapsedSpeaking,
+  compactDone,
+  expandedIdle,
+}
+
 final _healthQuery = RegExp(
   r'\b(?:steps?|walk(?:ed|ing)?|distance|floors?|calories?|kcal|workout|workouts|exercise|fitness|health|active|sleep|slept|heart\s*rate|bpm|hrv|resting\s*hr|blood\s*pressure|bp|spo2|oxygen|glucose|blood\s*sugar|respiratory|temperature|weight|body\s*fat|bmi|height|water|hydration|nutrition|protein|carbs?|macros?|cycle|period|vitals?|wellness)\b',
   caseSensitive: false,
@@ -44,9 +56,24 @@ final _calendarReadQuery = RegExp(
   caseSensitive: false,
 );
 
-/// Top-anchored frosted-glass assistant card (iOS Siri-card aesthetic) for Android.
-/// Supports voice auto-listen, spoken replies (British / Hinglish male voices),
-/// in-card CameraSheet photo analysis, Android Calendar, and Google Health Connect.
+const _kIslandBlack = Color(0xFF0A0A0A);
+const _kIslandBorder = Color(0x22FFFFFF);
+const _kWaveGold = Color(0xFFE8D59E);
+const _kDoneMint = Color(0xFFB8E4C1);
+const _kTextMuted = Color(0xFFA0A5A3);
+
+/// Dynamic Island presentation layer for ENO's living, interactive bear mascot.
+///
+/// Hugs the top camera cutout and morphs smoothly between:
+/// - Activation (expanding from cutout with waking expression)
+/// - Expanded Listening ("I'm listening" + live golden waveform + transcript + stop)
+/// - Compact Thinking Pill (22 dp living bear + thought particles | cutout | "Thinking")
+/// - Expanded Speaking ("eno." + golden waveform + live TTS lip-sync + reply)
+/// - Collapsed Speaking Pill (22 dp speaking bear | cutout | mini waveform)
+/// - Compact Done Pill (22 dp happy bear | cutout | "Done ✓")
+///
+/// The mascot's lifecycle is decoupled from layout changes via a single stable
+/// [LivingEnoBear] instance backed by [MascotEngine.instance].
 class AssistOverlay extends StatefulWidget {
   const AssistOverlay({
     super.key,
@@ -66,7 +93,8 @@ class AssistOverlay extends StatefulWidget {
   State<AssistOverlay> createState() => _AssistOverlayState();
 }
 
-class _AssistOverlayState extends State<AssistOverlay> {
+class _AssistOverlayState extends State<AssistOverlay>
+    with SingleTickerProviderStateMixin {
   static const _assistChannel = MethodChannel('local.eno/assist');
   static const _toolsChannel = MethodChannel('local.eno/android_tools');
   static const _storage = FlutterSecureStorage();
@@ -74,19 +102,30 @@ class _AssistOverlayState extends State<AssistOverlay> {
   static const _localKey = 'eno.local.v1';
   static const _voiceKey = 'eno.assist.voice.v1';
 
+  // Stable key preserves LivingEnoBear state & animation continuity across
+  // every compact <-> expanded Dynamic Island morph!
+  final GlobalKey _mascotKey = GlobalKey(debugLabel: 'eno_island_mascot');
+
   final _input = TextEditingController();
   final _speech = SpeechToText();
   final _tts = FlutterTts();
   Timer? _submitTimer;
+  Timer? _doneTimer;
   bool _retriedEmptyListen = false;
+
+  late final AnimationController _islandAppearCtrl;
+  bool _dismissing = false;
+  bool _userCollapsed = false;
+  bool _showDonePill = false;
 
   bool _listening = false;
   bool _thinking = false;
+  bool _speaking = false;
   bool _showTypeBar = false;
   bool _speakReplies = true;
+  double _soundLevel = 0.0;
 
   AssistVoicePreset _voicePreset = AssistVoicePreset.lewis;
-  String _headline = 'ENO is ready';
   String _transcript = '';
   String _reply = '';
 
@@ -97,13 +136,57 @@ class _AssistOverlayState extends State<AssistOverlay> {
   String _model = '';
   String _mode = 'Normal';
 
+  MascotEngine get _mascot => MascotEngine.instance;
+
+  DynamicIslandMode get _islandMode {
+    if (_showDonePill && !_listening && !_thinking) {
+      return DynamicIslandMode.compactDone;
+    }
+    if (_thinking) {
+      return _userCollapsed
+          ? DynamicIslandMode.compactThinking
+          : DynamicIslandMode.compactThinking;
+    }
+    if (_listening) {
+      return DynamicIslandMode.expandedListening;
+    }
+    if (_speaking && _userCollapsed) {
+      return DynamicIslandMode.collapsedSpeaking;
+    }
+    if (_reply.isNotEmpty) {
+      return _userCollapsed
+          ? DynamicIslandMode.collapsedSpeaking
+          : DynamicIslandMode.expandedSpeaking;
+    }
+    return DynamicIslandMode.expandedIdle;
+  }
+
+  bool get _isCompactPill =>
+      _islandMode == DynamicIslandMode.compactThinking ||
+      _islandMode == DynamicIslandMode.collapsedSpeaking ||
+      _islandMode == DynamicIslandMode.compactDone;
+
   @override
   void initState() {
     super.initState();
+    _islandAppearCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    )..forward();
     unawaited(_init());
   }
 
   Future<void> _init() async {
+    await _mascot.initialize();
+    _mascot.setAppLifecycleActive(true);
+    // Bear wakes up smoothly as the island emerges from the camera cutout.
+    _mascot.stateMachine.transitionTo(
+      MascotState.waking,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      durationMs: 1100,
+      nextOnExpiry: MascotState.idle,
+      force: true,
+    );
     await _loadConfig();
     await _configureVoice(_voicePreset);
     String? launchAction;
@@ -117,7 +200,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     }
     if (widget.autoListen) {
       // Allow Power-button haptic/audio focus to settle before opening the mic.
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await Future<void>.delayed(const Duration(milliseconds: 380));
       if (mounted) await _startListening();
     }
   }
@@ -166,8 +249,9 @@ class _AssistOverlayState extends State<AssistOverlay> {
         }
       }
     } catch (_) {
-      // Safe defaults when secure storage is unavailable (e.g. unit tests).
+      // Safe defaults in unit tests.
     }
+    _mascot.setPersona(_voicePreset.persona);
     if (mounted) setState(() {});
   }
 
@@ -184,6 +268,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
         ? AssistVoicePreset.lucy
         : AssistVoicePreset.lewis;
     setState(() => _voicePreset = next);
+    _mascot.setPersona(next.persona);
     try {
       await _storage.write(key: _voiceKey, value: next.name);
     } catch (_) {}
@@ -203,35 +288,42 @@ class _AssistOverlayState extends State<AssistOverlay> {
   Future<void> _startListening() async {
     if (_thinking || _listening) return;
     _submitTimer?.cancel();
+    _doneTimer?.cancel();
+    setState(() {
+      _showDonePill = false;
+      _userCollapsed = false;
+    });
     try {
       final ok = await _speech.initialize(
         onError: (_) {
           if (!mounted) return;
           final captured = _transcript.trim();
+          _mascot.notifyListening(false);
           setState(() {
             _listening = false;
-            _headline = 'ENO is ready';
+            _soundLevel = 0.0;
           });
           if (captured.isNotEmpty) {
             _scheduleAutoSubmit(captured);
           } else if (!_retriedEmptyListen) {
             _retriedEmptyListen = true;
             unawaited(
-              Future<void>.delayed(
-                const Duration(milliseconds: 350),
-                () {
-                  if (mounted && !_thinking && _reply.isEmpty) {
-                    return _startListening();
-                  }
-                  return Future<void>.value();
-                },
-              ),
+              Future<void>.delayed(const Duration(milliseconds: 350), () {
+                if (mounted && !_thinking && _reply.isEmpty) {
+                  return _startListening();
+                }
+                return Future<void>.value();
+              }),
             );
           }
         },
         onStatus: (s) {
           if ((s == 'done' || s == 'notListening') && mounted && _listening) {
-            setState(() => _listening = false);
+            _mascot.notifyListening(false);
+            setState(() {
+              _listening = false;
+              _soundLevel = 0.0;
+            });
             if (_transcript.trim().isNotEmpty && !_thinking) {
               _scheduleAutoSubmit(_transcript.trim());
             }
@@ -240,10 +332,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
       );
       if (!ok || !mounted) return;
       unawaited(_stopTts());
+      _mascot.notifyListening(true);
       setState(() {
         _listening = true;
         _transcript = '';
-        _headline = 'ENO is listening';
+        _soundLevel = 0.25;
       });
       await _speech.listen(
         localeId: _voicePreset.locale.replaceAll('-', '_'),
@@ -252,6 +345,12 @@ class _AssistOverlayState extends State<AssistOverlay> {
           partialResults: true,
           cancelOnError: false,
         ),
+        onSoundLevelChange: (level) {
+          if (!mounted || !_listening) return;
+          // Normalize speech_to_text dB (-2..10) to 0.1..1.0 for live waveform.
+          final norm = ((level + 2.0) / 12.0).clamp(0.12, 1.0);
+          setState(() => _soundLevel = norm);
+        },
         onResult: (res) {
           if (!mounted) return;
           _submitTimer?.cancel();
@@ -268,10 +367,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
         listenFor: const Duration(seconds: 60),
       );
     } catch (_) {
+      _mascot.notifyListening(false);
       if (mounted) {
         setState(() {
           _listening = false;
-          _headline = 'ENO is ready';
+          _soundLevel = 0.0;
         });
       }
     }
@@ -283,7 +383,13 @@ class _AssistOverlayState extends State<AssistOverlay> {
       try {
         await _speech.stop();
       } catch (_) {}
-      if (mounted) setState(() => _listening = false);
+      _mascot.notifyListening(false);
+      if (mounted) {
+        setState(() {
+          _listening = false;
+          _soundLevel = 0.0;
+        });
+      }
     }
     if (text.isNotEmpty) {
       await _ask(text);
@@ -292,8 +398,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   Future<void> _openCameraForQuestion(String question) async {
     unawaited(_stopAudio());
+    _mascot.notifyToolRequested('camera');
     if (!mounted) return;
-    setState(() => _headline = 'Take a photo');
     final decision = await showModalBottomSheet<CameraDecision>(
       context: context,
       isScrollControlled: true,
@@ -310,7 +416,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     if (decision?.photo case final Uint8List photo) {
       await _ask(question, photo: photo);
     } else {
-      setState(() => _headline = 'ENO is ready');
+      _mascot.notifyThinking(false);
     }
   }
 
@@ -325,9 +431,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
         final res = await _toolsChannel.invokeMethod<String>('readHealth');
         if (res != null && res.isNotEmpty) notes.add(res);
       }
-    } catch (_) {
-      // Ignore on non-Android platforms or unit tests without method channel.
-    }
+    } catch (_) {}
     return notes.isEmpty ? null : notes.join('\n');
   }
 
@@ -335,27 +439,37 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final trimmed = question.trim();
     if (trimmed.isEmpty || _thinking) return;
 
-    // Auto-open camera when the user clearly asks ENO to look at something.
     if (photo == null && needsCamera(trimmed)) {
       await _openCameraForQuestion(trimmed);
       return;
     }
 
     _input.clear();
+    _doneTimer?.cancel();
+    _mascot.notifyListening(false);
+    _mascot.notifyThinking(true, detail: photo != null ? 'vision' : 'chat');
     setState(() {
       _thinking = true;
       _showTypeBar = false;
+      _showDonePill = false;
+      _userCollapsed = false;
       _transcript = trimmed;
-      _headline = photo != null ? 'ENO is looking…' : 'ENO is thinking…';
     });
 
     if (photo == null && widget.answerOverride == null) {
       final calReply = await tryExecuteAndroidCalendarMutation(trimmed);
       if (calReply != null && mounted) {
+        final failed = calReply.startsWith("I couldn't");
+        _mascot.notifyThinking(false);
+        if (failed) {
+          _mascot.notifyToolFailed('calendar');
+        } else {
+          _mascot.notifyToolCompleted('calendar');
+        }
         setState(() {
           _thinking = false;
           _reply = calReply;
-          _headline = 'ENO Planner';
+          _showDonePill = !failed;
         });
         if (_speakReplies && calReply.isNotEmpty) {
           await _speak(calReply);
@@ -367,7 +481,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final toolContext = photo == null
         ? await _gatherAndroidToolContext(trimmed)
         : null;
-    final mascotContext = MascotEngine.instance.buildAssistantContext();
+    final mascotContext = _mascot.buildAssistantContext();
     final combinedContext = [
       if (toolContext != null) '[Live Android context]\n$toolContext',
       ?mascotContext,
@@ -377,12 +491,14 @@ class _AssistOverlayState extends State<AssistOverlay> {
         : '$trimmed\n\n$combinedContext';
 
     String answer;
+    var failed = false;
     try {
       if (widget.answerOverride != null) {
         answer = await widget.answerOverride!(trimmed, photo: photo);
       } else if (_activeMode == InferenceMode.local) {
         final cfg = _pairing;
         if (cfg == null) {
+          failed = true;
           answer =
               'Local Mode is not paired yet. Open ENO AI settings to pair your Mac or switch to Cloud Mode.';
         } else {
@@ -396,6 +512,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
         }
       } else {
         if (_apiKey.trim().isEmpty || _model.trim().isEmpty) {
+          failed = true;
           answer =
               'Add your API key in ENO AI → Settings → Cloud Mode first.';
         } else {
@@ -418,21 +535,20 @@ class _AssistOverlayState extends State<AssistOverlay> {
         }
       }
     } catch (_) {
+      failed = true;
       answer = 'ENO could not finish that request right now. Please try again.';
     }
 
     if (!mounted) return;
+    _mascot.notifyThinking(false);
 
     final parsed = parseCameraRequest(answer);
     final cleanAnswer = parsed.cleanText;
 
-    // If the model requests a photo (with or without a spoken lead-in),
-    // never show the raw tag: speak the clean lead-in first, then open the camera popup.
     if (parsed.requested && photo == null) {
       setState(() {
         _thinking = false;
         if (cleanAnswer.isNotEmpty) _reply = cleanAnswer;
-        _headline = 'Take a photo';
       });
       if (cleanAnswer.isNotEmpty &&
           _speakReplies &&
@@ -444,13 +560,15 @@ class _AssistOverlayState extends State<AssistOverlay> {
       return;
     }
 
+    _mascot.applyEmotionalContextFromText(cleanAnswer, isError: failed);
     setState(() {
       _thinking = false;
       _reply = cleanAnswer;
-      _headline = 'ENO sends hearts';
     });
 
-    if (_speakReplies && widget.answerOverride == null && cleanAnswer.isNotEmpty) {
+    if (_speakReplies &&
+        widget.answerOverride == null &&
+        cleanAnswer.isNotEmpty) {
       await _speak(cleanAnswer);
     }
   }
@@ -459,19 +577,34 @@ class _AssistOverlayState extends State<AssistOverlay> {
     if (text.trim().isEmpty) return;
     try {
       await _configureVoice(_voicePreset);
+      _tts.setProgressHandler((_, _, _, word) {
+        _mascot.notifySpeechWordProgress(word);
+      });
+      _tts.setCompletionHandler(() {
+        _mascot.notifySpeechStopped();
+        if (mounted) setState(() => _speaking = false);
+      });
+      _mascot.notifySpeechStarted();
+      if (mounted) setState(() => _speaking = true);
       await _tts.awaitSpeakCompletion(waitForCompletion);
       await _tts.stop();
       await _tts.speak(text);
-    } catch (_) {}
+    } catch (_) {
+      _mascot.notifySpeechStopped();
+      if (mounted) setState(() => _speaking = false);
+    }
   }
 
   Future<void> _stopTts() async {
+    _mascot.notifySpeechStopped();
+    if (mounted && _speaking) setState(() => _speaking = false);
     try {
       await _tts.stop();
     } catch (_) {}
   }
 
   Future<void> _stopAudio() async {
+    _mascot.notifyListening(false);
     try {
       await _speech.stop();
     } catch (_) {}
@@ -479,11 +612,23 @@ class _AssistOverlayState extends State<AssistOverlay> {
   }
 
   Future<void> _dismiss() async {
+    if (_dismissing) return;
+    _dismissing = true;
     unawaited(_stopAudio());
     if (widget.onDismiss != null) {
       widget.onDismiss!();
       return;
     }
+    // Bear waves gently as the island retracts back into the camera cutout.
+    _mascot.stateMachine.transitionTo(
+      MascotState.waking,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      durationMs: 320,
+      force: true,
+    );
+    try {
+      await _islandAppearCtrl.reverse();
+    } catch (_) {}
     try {
       await _assistChannel.invokeMethod<void>('dismiss');
     } catch (_) {}
@@ -492,26 +637,50 @@ class _AssistOverlayState extends State<AssistOverlay> {
   @override
   void dispose() {
     _submitTimer?.cancel();
+    _doneTimer?.cancel();
+    _islandAppearCtrl.dispose();
+    _mascot.notifyListening(false);
+    _mascot.notifyThinking(false);
+    _mascot.notifySpeechStopped();
     _input.dispose();
     super.dispose();
   }
 
+  /// Splits a reply into a bold lead sentence and softer follow-up body,
+  /// matching Image 3 ("You have two classes today." / "Want me to read...").
+  (String, String) _splitReplyLead(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return ('', '');
+    final idx = trimmed.indexOf(RegExp(r'(?<=[.!?])\s+|\n'));
+    if (idx <= 0 || idx >= trimmed.length - 1) return (trimmed, '');
+    return (trimmed.substring(0, idx).trim(), trimmed.substring(idx).trim());
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fg = isDark ? const Color(0xFFF4F6F5) : const Color(0xFF141C1A);
-    final muted = isDark ? const Color(0xFFB5C4C0) : const Color(0xFF566663);
-    final cardTop = isDark
-        ? const Color(0xD81B2523)
-        : const Color(0xE8F6FBFA);
-    final cardBottom = isDark
-        ? const Color(0xE0141B1A)
-        : const Color(0xEBF0F4F8);
+    final mode = _islandMode;
+    final compact = _isCompactPill;
+    final media = MediaQuery.of(context);
+    final topInset = media.padding.top;
+    final reduceAnim = media.disableAnimations;
+    final bearSize = compact ? 22.0 : 58.0;
+
+    // Single continuous LivingEnoBear instance preserved across all transitions.
+    final livingBear = LivingEnoBear(
+      key: _mascotKey,
+      size: bearSize,
+      engine: _mascot,
+      allowGestures: true,
+      onLongPress: () => _mascot.handleStroke(),
+    );
+
+    final (leadLine, bodyLine) = _splitReplyLead(_reply);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(
         children: [
+          // Tap outside the Dynamic Island to dismiss smoothly into the cutout.
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -519,286 +688,55 @@ class _AssistOverlayState extends State<AssistOverlay> {
               child: const SizedBox.expand(),
             ),
           ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 460),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(30),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [cardTop, cardBottom],
-                          ),
-                          borderRadius: BorderRadius.circular(30),
-                          border: Border.all(
-                            color: isDark
-                                ? const Color(0x4583C1B5)
-                                : const Color(0xB3FFFFFF),
-                            width: 1.2,
-                          ),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x33000000),
-                              blurRadius: 28,
-                              offset: Offset(0, 10),
-                            ),
-                          ],
-                        ),
-                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Top row: Big ENO Bear + Headline (iOS Siri-card layout)
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                EnoBear(
-                                  size: 84,
-                                  interactive: true,
-                                  pose: _listening
-                                      ? BearPose.listening
-                                      : _thinking
-                                      ? BearPose.thinking
-                                      : _reply.isNotEmpty
-                                      ? BearPose.happy
-                                      : BearPose.waving,
-                                ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Text(
-                                    _headline,
-                                    style: TextStyle(
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w700,
-                                      height: 1.2,
-                                      color: fg,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            // Ask again + Type + Photo + Speaker pill (matches iOS card)
-                            GestureDetector(
-                              onTap: _listening
-                                  ? () => _stopAndAsk(_transcript.trim())
-                                  : _startListening,
-                              child: Text(
-                                _listening ? 'Listening… tap to send' : 'Ask again',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                  color: muted,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                _ActionChip(
-                                  icon: Icons.keyboard_alt_outlined,
-                                  label: 'Type',
-                                  color: fg,
-                                  onTap: () => setState(
-                                    () => _showTypeBar = !_showTypeBar,
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                _ActionChip(
-                                  icon: Icons.camera_alt_outlined,
-                                  label: 'Photo',
-                                  color: fg,
-                                  onTap: () => _openCameraForQuestion(
-                                    _transcript.trim().isNotEmpty
-                                        ? _transcript.trim()
-                                        : 'What do you see in this photo?',
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(18),
-                                  onTap: () {
-                                    setState(
-                                      () => _speakReplies = !_speakReplies,
-                                    );
-                                    if (_speakReplies && _reply.isNotEmpty) {
-                                      unawaited(_speak(_reply));
-                                    } else {
-                                      unawaited(_stopTts());
-                                    }
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _speakReplies
-                                          ? const Color(0x33007AFF)
-                                          : const Color(0x1F808080),
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                    child: Icon(
-                                      _speakReplies
-                                          ? Icons.volume_up_rounded
-                                          : Icons.volume_off_rounded,
-                                      size: 20,
-                                      color: _speakReplies
-                                          ? const Color(0xFF007AFF)
-                                          : muted,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (_transcript.isNotEmpty && _reply.isEmpty) ...[
-                              const SizedBox(height: 12),
-                              Text(
-                                _transcript,
-                                style: TextStyle(fontSize: 15, color: muted),
-                              ),
-                            ],
-                            if (_thinking) ...[
-                              const SizedBox(height: 12),
-                              const LinearProgressIndicator(),
-                            ],
-                            if (_reply.isNotEmpty) ...[
-                              const SizedBox(height: 12),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxHeight: 220,
-                                ),
-                                child: SingleChildScrollView(
-                                  child: SelectableText(
-                                    _reply,
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      height: 1.38,
-                                      color: fg,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            if (_showTypeBar) ...[
-                              const SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _input,
-                                      autofocus: true,
-                                      textInputAction: TextInputAction.send,
-                                      onSubmitted: _ask,
-                                      decoration: InputDecoration(
-                                        hintText: 'Ask ENO anything…',
-                                        isDense: true,
-                                        filled: true,
-                                        fillColor: isDark
-                                            ? const Color(0x33FFFFFF)
-                                            : const Color(0xAAFFFFFF),
-                                        border: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            22,
-                                          ),
-                                          borderSide: BorderSide.none,
-                                        ),
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                              vertical: 10,
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  IconButton.filled(
-                                    tooltip: 'Send',
-                                    onPressed: () => _ask(_input.text),
-                                    icon: const Icon(Icons.arrow_upward),
-                                  ),
-                                ],
-                              ),
-                            ],
-                            const SizedBox(height: 14),
-                            // Footer: ENO AI pill + Voice Model switcher (British / Hinglish)
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? const Color(0x22FFFFFF)
-                                        : const Color(0x88FFFFFF),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const EnoBear(size: 16),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'ENO AI',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: fg,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: _toggleVoicePreset,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0x22315F57),
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    child: Text(
-                                      _voicePreset.label,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: isDark
-                                            ? const Color(0xFF9ED5CA)
-                                            : const Color(0xFF1F4E46),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  _activeMode == InferenceMode.local
-                                      ? 'Local'
-                                      : _provider.label,
-                                  style: TextStyle(fontSize: 12, color: muted),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+
+          // Dynamic Island anchored right around the top punch-hole camera cutout.
+          Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: EdgeInsets.only(
+                top: (topInset > 12 ? topInset - 10 : 8.0),
+                left: 12,
+                right: 12,
+              ),
+              child: ScaleTransition(
+                scale: CurvedAnimation(
+                  parent: _islandAppearCtrl,
+                  curve: Curves.easeOutBack,
+                ),
+                alignment: Alignment.topCenter,
+                child: AnimatedContainer(
+                  duration: reduceAnim
+                      ? Duration.zero
+                      : const Duration(milliseconds: 320),
+                  curve: Curves.easeOutCubic,
+                  constraints: BoxConstraints(
+                    maxWidth: compact ? 236 : 420,
+                    minWidth: compact ? 196 : 300,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _kIslandBlack,
+                    borderRadius: BorderRadius.circular(compact ? 24 : 34),
+                    border: Border.all(color: _kIslandBorder, width: 1.0),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x70000000),
+                        blurRadius: 26,
+                        offset: Offset(0, 10),
                       ),
-                    ),
+                    ],
+                  ),
+                  padding: compact
+                      ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
+                      : const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                  child: ClipRect(
+                    child: compact
+                        ? _buildCompactPill(mode, livingBear)
+                        : _buildExpandedIsland(
+                            mode,
+                            livingBear,
+                            leadLine,
+                            bodyLine,
+                          ),
                   ),
                 ),
               ),
@@ -808,44 +746,437 @@ class _AssistOverlayState extends State<AssistOverlay> {
       ),
     );
   }
+
+  /// Compact Dynamic Island Pill (Thinking / Collapsed Speaking / Done ✓).
+  /// Bear on the left (22 dp, interactive), camera cutout space in the middle,
+  /// live status/waveform on the right. Tapping the status expands the island;
+  /// tapping the bear pets it without interrupting anything.
+  Widget _buildCompactPill(DynamicIslandMode mode, Widget livingBear) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        livingBear,
+        const SizedBox(width: 26), // Breathing room for top punch-hole camera
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              setState(() {
+                _userCollapsed = false;
+                _showDonePill = false;
+              });
+            },
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: switch (mode) {
+                DynamicIslandMode.compactThinking => const Text(
+                  'Thinking',
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                  ),
+                ),
+                DynamicIslandMode.compactDone => const Text(
+                  'Done ✓',
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: _kDoneMint,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                _ => _GoldWaveformBars(
+                  active: _speaking,
+                  level: _mascot.mouthOpenness.clamp(0.25, 1.0),
+                  barCount: 5,
+                  maxHeight: 16,
+                ),
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Expanded Dynamic Island (Listening / Speaking / Idle).
+  Widget _buildExpandedIsland(
+    DynamicIslandMode mode,
+    Widget livingBear,
+    String leadLine,
+    String bodyLine,
+  ) {
+    final isListening = mode == DynamicIslandMode.expandedListening;
+    final hasReply = _reply.isNotEmpty;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Top row: Living Bear (left) + Headline/Wordmark + Live Gold Waveform
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            livingBear,
+            const SizedBox(width: 14),
+            Expanded(
+              child: isListening
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          "I'm listening",
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        _GoldWaveformBars(
+                          active: true,
+                          level: _soundLevel,
+                          barCount: 11,
+                          maxHeight: 28,
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        const Flexible(
+                          child: Text(
+                            'eno.',
+                            maxLines: 1,
+                            overflow: TextOverflow.clip,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 21,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        if (_speaking || hasReply)
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: _GoldWaveformBars(
+                                active: _speaking,
+                                level: _speaking
+                                    ? _mascot.mouthOpenness.clamp(0.25, 1.0)
+                                    : 0.25,
+                                barCount: 7,
+                                maxHeight: 24,
+                              ),
+                            ),
+                          ),
+                        if (hasReply) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'Collapse to pill',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            icon: const Icon(
+                              Icons.keyboard_arrow_up_rounded,
+                              color: _kTextMuted,
+                              size: 20,
+                            ),
+                            onPressed: () =>
+                                setState(() => _userCollapsed = true),
+                          ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
+
+        // Listening footer row (Image 1: "Speak naturally..." + Stop square)
+        if (isListening) ...[
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _transcript.isNotEmpty ? _transcript : 'Speak naturally...',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _kTextMuted,
+                    fontSize: 14.5,
+                    height: 1.3,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              GestureDetector(
+                onTap: () => _stopAndAsk(_transcript.trim()),
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE2E2E2),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+
+        // Speaking / Reply content (Image 3: bold white lead + soft follow-up)
+        if (!isListening && hasReply) ...[
+          const SizedBox(height: 14),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 210),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    leadLine,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.32,
+                    ),
+                  ),
+                  if (bodyLine.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    SelectableText(
+                      bodyLine,
+                      style: const TextStyle(
+                        color: _kTextMuted,
+                        fontSize: 15,
+                        height: 1.38,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+
+        // Inline Type bar when opened
+        if (_showTypeBar) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white, fontSize: 14.5),
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: _ask,
+                  decoration: InputDecoration(
+                    hintText: 'Ask ENO anything…',
+                    hintStyle: const TextStyle(color: _kTextMuted),
+                    isDense: true,
+                    filled: true,
+                    fillColor: const Color(0xFF1A1D1C),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filled(
+                style: IconButton.styleFrom(
+                  backgroundColor: _kWaveGold,
+                  foregroundColor: _kIslandBlack,
+                ),
+                tooltip: 'Send',
+                onPressed: () => _ask(_input.text),
+                icon: const Icon(Icons.arrow_upward, size: 18),
+              ),
+            ],
+          ),
+        ],
+
+        // Compact dark-island action bar (preserves Ask / Type / Photo / Voice)
+        if (!isListening) ...[
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _IslandPillButton(
+                icon: Icons.mic_none_rounded,
+                label: 'Ask again',
+                onTap: _startListening,
+              ),
+              _IslandPillButton(
+                icon: Icons.keyboard_alt_outlined,
+                label: 'Type',
+                onTap: () => setState(() => _showTypeBar = !_showTypeBar),
+              ),
+              _IslandPillButton(
+                icon: Icons.camera_alt_outlined,
+                label: 'Photo',
+                onTap: () => _openCameraForQuestion(
+                  _transcript.trim().isNotEmpty
+                      ? _transcript.trim()
+                      : 'What do you see in this photo?',
+                ),
+              ),
+              _IslandPillButton(
+                icon: _speakReplies
+                    ? Icons.volume_up_rounded
+                    : Icons.volume_off_rounded,
+                label: _speakReplies ? 'Voice on' : 'Muted',
+                highlight: _speakReplies,
+                onTap: () {
+                  setState(() => _speakReplies = !_speakReplies);
+                  if (_speakReplies && _reply.isNotEmpty) {
+                    unawaited(_speak(_reply));
+                  } else {
+                    unawaited(_stopTts());
+                  }
+                },
+              ),
+              _IslandPillButton(
+                icon: Icons.record_voice_over_outlined,
+                label: _voicePreset.label,
+                highlight: true,
+                onTap: _toggleVoicePreset,
+              ),
+              const Text(
+                'ENO AI',
+                style: TextStyle(
+                  color: Color(0xFF6E7572),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
 }
 
-class _ActionChip extends StatelessWidget {
-  const _ActionChip({
+class _IslandPillButton extends StatelessWidget {
+  const _IslandPillButton({
     required this.icon,
     required this.label,
-    required this.color,
     required this.onTap,
+    this.highlight = false,
   });
 
   final IconData icon;
   final String label;
-  final Color color;
   final VoidCallback onTap;
+  final bool highlight;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(16),
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: highlight ? const Color(0x28E8D59E) : const Color(0xFF191C1B),
+          borderRadius: BorderRadius.circular(16),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 19, color: color),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-                color: color,
+            Icon(
+              icon,
+              size: 15,
+              color: highlight ? _kWaveGold : Colors.white70,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: highlight ? _kWaveGold : Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Animated warm-gold vertical audio waveform bars matching Images 1 & 3.
+class _GoldWaveformBars extends StatelessWidget {
+  const _GoldWaveformBars({
+    required this.active,
+    required this.level,
+    this.barCount = 9,
+    this.maxHeight = 26,
+  });
+
+  final bool active;
+  final double level;
+  final int barCount;
+  final double maxHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: MascotEngine.instance,
+      builder: (context, _) {
+        final phase = MascotEngine.instance.breathPhase * 2.8;
+        return SizedBox(
+          height: maxHeight,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: List.generate(barCount, (i) {
+              final centerDist =
+                  (i - (barCount - 1) / 2.0).abs() / ((barCount + 1) / 2.0);
+              final envelope = (1.0 - centerDist * 0.65).clamp(0.25, 1.0);
+              final wave = active
+                  ? (0.35 +
+                        0.65 *
+                            ((math.sin(phase + i * 0.9) + 1.0) * 0.5) *
+                            level.clamp(0.25, 1.0))
+                  : 0.28;
+              final h = (maxHeight * envelope * wave).clamp(4.0, maxHeight);
+              return Container(
+                width: 3.4,
+                height: h,
+                margin: const EdgeInsets.symmetric(horizontal: 2.0),
+                decoration: BoxDecoration(
+                  color: _kWaveGold,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              );
+            }),
+          ),
+        );
+      },
     );
   }
 }

@@ -56,7 +56,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     private lateinit var windowManager: WindowManager
     private lateinit var sensorManager: SensorManager
     private var rootView: LinearLayout? = null
-    private var bearView: ImageView? = null
+    private var bearView: EnoLivingBearView? = null
     private var actionsRow: LinearLayout? = null
     private var bubbleView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
@@ -125,18 +125,18 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F5FAF6ED"))
+                setColor(Color.parseColor("#F50A0A0A"))
                 cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), Color.parseColor("#55805334"))
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
-            elevation = dp(6).toFloat()
+            elevation = dp(8).toFloat()
         }
 
         val bubble = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#24483C"))
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#E8D59E"))
             visibility = View.GONE
             setPadding(dp(6), dp(2), dp(6), dp(4))
         }
@@ -148,11 +148,10 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val bear = ImageView(this).apply {
-            setImageResource(R.drawable.eno_bear_waving)
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "ENO floating bear"
+        val bear = EnoLivingBearView(this).apply {
+            setPose("waving", EnoLivingBearView.Accent.WAKING)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            contentDescription = "ENO living bear companion"
         }
         bearView = bear
         mainRow.addView(bear)
@@ -232,6 +231,9 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
+                        val nx = (event.x / bear.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val ny = (event.y / bear.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        bear.triggerPetReaction(nx, ny)
                         toggleActions()
                     } else {
                         // Snap cleanly to the nearest left/right screen edge.
@@ -319,18 +321,18 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         val delta = abs(mag - 9.81f)
         val now = System.currentTimeMillis()
 
-        // Gentle tilt visual lean on the floating bear
-        bearView?.rotation = (-x * 2.4f).coerceIn(-18f, 18f)
+        // Gentle tilt visual lean on the living bear
+        bearView?.setMotionTilt((-x * 2.4f).coerceIn(-18f, 18f))
 
         // Deliberate shake reaction with cooldown
         if (delta > 11.5f && now - lastShakeMs > 2500L) {
             lastShakeMs = now
             bearView?.post {
-                bearView?.setImageResource(R.drawable.eno_bear_thinking)
+                bearView?.setPose("thinking", EnoLivingBearView.Accent.CURIOUS)
                 bubbleView?.text = "Whoa! Steady!"
                 bubbleView?.visibility = View.VISIBLE
                 bearView?.postDelayed({
-                    bearView?.setImageResource(R.drawable.eno_bear_waving)
+                    bearView?.setPose("waving", EnoLivingBearView.Accent.NONE)
                     bubbleView?.visibility = View.GONE
                 }, 2200L)
             }
@@ -341,18 +343,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     private fun applyPoseFromApp(pose: String, bubble: String) {
         bearView?.post {
-            val resId = when (pose) {
-                "happy" -> R.drawable.eno_bear_happy
-                "listening" -> R.drawable.eno_bear_listening
-                "thinking" -> R.drawable.eno_bear_thinking
-                "sleepy" -> R.drawable.eno_bear_sleepy
-                "celebrating" -> R.drawable.eno_bear_celebrating
-                "reading" -> R.drawable.eno_bear_reading
-                "exercising" -> R.drawable.eno_bear_exercising
-                "encouraging" -> R.drawable.eno_bear_encouraging
-                else -> R.drawable.eno_bear_waving
-            }
-            bearView?.setImageResource(resId)
+            bearView?.setPose(pose)
             if (bubble.isNotEmpty()) {
                 bubbleView?.text = bubble
                 bubbleView?.visibility = View.VISIBLE

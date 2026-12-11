@@ -126,30 +126,45 @@ class LivingEnoBear extends StatelessWidget {
         final intensity = reduced ? 0.0 : eng.settings.idleAnimationIntensity;
         final breathScaleY =
             1.0 + math.sin(eng.breathPhase) * 0.028 * intensity;
-        final breathOffsetY = -math.sin(eng.breathPhase) * 1.6 * intensity;
-        final lean = reduced ? 0.0 : eng.physics.leanRad;
+        final breathOffsetY = -math.sin(eng.breathPhase) * 1.4 * intensity;
+        final lean = reduced
+            ? 0.0
+            : (eng.physics.leanRad + eng.headTiltRad).clamp(-0.36, 0.36);
         final flipX = eng.physics.facingRight ? 1.0 : -1.0;
         final mouth = eng.mouthOpenness;
         final isSleeping = eng.state == MascotState.sleeping;
-        final isStumbling =
+        final isWaking = eng.state == MascotState.waking;
+        final isCurious = eng.state == MascotState.curious;
+        final isThinking = eng.state == MascotState.processing;
+        final isHappy =
+            eng.state == MascotState.celebrating ||
             eng.state == MascotState.stumbling ||
             eng.state == MascotState.surprised;
+        final isPetted = eng.isBeingPetted;
+        final badgeSize = (size * 0.22).clamp(9.0, 18.0);
 
-        Widget visual = Transform(
-          alignment: Alignment.bottomCenter,
-          transform: Matrix4.identity()
-            ..translateByDouble(0.0, breathOffsetY, 0.0, 1.0)
-            ..rotateZ(lean)
-            ..scaleByDouble(flipX, breathScaleY, 1.0, 1.0),
-          child: SizedBox(
-            width: size,
-            height: size,
+        Widget visual = AnimatedContainer(
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          width: size,
+          height: size,
+          child: Transform(
+            alignment: Alignment.bottomCenter,
+            transform: Matrix4.identity()
+              ..translateByDouble(
+                eng.gazeX * (size * 0.03),
+                breathOffsetY + eng.gazeY * (size * 0.02),
+                0.0,
+                1.0,
+              )
+              ..rotateZ(lean)
+              ..scaleByDouble(flipX, breathScaleY, 1.0, 1.0),
             child: Stack(
               clipBehavior: Clip.none,
               children: [
                 EnoBear(
                   size: size,
-                  pose: eng.pose,
+                  pose: isPetted ? BearPose.happy : eng.pose,
                   interactive: allowGestures,
                   onPat: allowGestures
                       ? () {
@@ -164,8 +179,8 @@ class LivingEnoBear extends StatelessWidget {
                         }
                       : null,
                 ),
-                // Natural pixel blink overlay (two tiny eyelid pixels)
-                if (eng.isBlinking && !isSleeping)
+                // Natural irregular pixel blink overlay
+                if (eng.isBlinking && !isSleeping && !isPetted)
                   Positioned.fill(
                     child: CustomPaint(painter: _PixelBlinkPainter()),
                   ),
@@ -176,29 +191,88 @@ class LivingEnoBear extends StatelessWidget {
                       painter: _PixelMouthPainter(openness: mouth),
                     ),
                   ),
-                if (isSleeping)
+                // Personality accents (matching ENO character guide)
+                if (isPetted)
                   Positioned(
-                    right: 2,
-                    top: -2,
+                    right: -2,
+                    top: -4,
                     child: Text(
-                      'zZ',
+                      '♥',
                       style: TextStyle(
-                        fontSize: (size * 0.16).clamp(10.0, 18.0),
+                        fontSize: badgeSize,
                         fontWeight: FontWeight.w800,
-                        color: const Color(0xFF805334),
+                        color: const Color(0xFFE88CA5),
+                        height: 1.0,
                       ),
                     ),
-                  ),
-                if (isStumbling)
+                  )
+                else if (isWaking)
                   Positioned(
-                    left: 4,
+                    right: -2,
+                    top: -4,
+                    child: Text(
+                      '!',
+                      style: TextStyle(
+                        fontSize: badgeSize,
+                        fontWeight: FontWeight.w900,
+                        color: const Color(0xFFE5B84E),
+                        height: 1.0,
+                      ),
+                    ),
+                  )
+                else if (isCurious)
+                  Positioned(
+                    right: -2,
+                    top: -4,
+                    child: Text(
+                      '?',
+                      style: TextStyle(
+                        fontSize: badgeSize,
+                        fontWeight: FontWeight.w900,
+                        color: const Color(0xFFE5B84E),
+                        height: 1.0,
+                      ),
+                    ),
+                  )
+                else if (isThinking)
+                  Positioned(
+                    right: -4,
+                    top: -4,
+                    child: Text(
+                      '••',
+                      style: TextStyle(
+                        fontSize: (badgeSize * 0.85).clamp(8.0, 15.0),
+                        fontWeight: FontWeight.w900,
+                        color: const Color(0xFFE5B84E),
+                        height: 1.0,
+                      ),
+                    ),
+                  )
+                else if (isSleeping)
+                  Positioned(
+                    right: -2,
+                    top: -3,
+                    child: Text(
+                      'z',
+                      style: TextStyle(
+                        fontSize: badgeSize,
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFFE5B84E),
+                        height: 1.0,
+                      ),
+                    ),
+                  )
+                else if (isHappy)
+                  Positioned(
+                    right: -2,
                     top: -4,
                     child: Text(
                       '✦',
                       style: TextStyle(
-                        fontSize: (size * 0.18).clamp(11.0, 20.0),
+                        fontSize: badgeSize,
                         fontWeight: FontWeight.w800,
                         color: const Color(0xFFE5B84E),
+                        height: 1.0,
                       ),
                     ),
                   ),
@@ -212,6 +286,11 @@ class LivingEnoBear extends StatelessWidget {
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
           onLongPress: onLongPress,
+          onPanUpdate: (details) {
+            final nx = (details.localPosition.dx / size).clamp(0.0, 1.0);
+            final ny = (details.localPosition.dy / size).clamp(0.0, 1.0);
+            eng.trackTouch(nx, ny);
+          },
           onHorizontalDragEnd: (details) {
             if ((details.primaryVelocity ?? 0).abs() > 80) {
               eng.handleStroke();
