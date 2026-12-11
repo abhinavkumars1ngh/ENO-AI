@@ -47,10 +47,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 
-      // Compact Thinking Pill: living bear (~22 dp) on left, "Thinking" on right, NO spinner
+      // Compact Thinking Pill: living bear (~22 dp) on left, "Thinking" on right, NO spinner, and compact height (<= 44 dp)
       expect(find.text('Thinking'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNothing);
+      final pillBox = tester.getSize(find.byType(AnimatedContainer).first);
+      expect(pillBox.height, lessThanOrEqualTo(44.0));
       final compactBear = tester.widget<LivingEnoBear>(find.byType(LivingEnoBear));
       expect(compactBear.key, equals(initialKey));
       expect(compactBear.size, closeTo(22.0, 2.0));

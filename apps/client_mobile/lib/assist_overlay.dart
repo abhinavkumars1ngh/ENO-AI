@@ -689,12 +689,16 @@ class _AssistOverlayState extends State<AssistOverlay>
             ),
           ),
 
-          // Dynamic Island anchored right around the top punch-hole camera cutout.
+          // Dynamic Island: compact pill hugs the camera cutout band;
+          // expanded island sits slightly below the status bar for clean clearance.
           Align(
             alignment: Alignment.topCenter,
             child: Padding(
               padding: EdgeInsets.only(
-                top: (topInset > 12 ? topInset - 10 : 8.0),
+                top: compact
+                    ? (topInset > 24 ? (topInset - 36) / 2 : 6.0)
+                          .clamp(4.0, 14.0)
+                    : (topInset + 8.0),
                 left: 12,
                 right: 12,
               ),
@@ -707,15 +711,15 @@ class _AssistOverlayState extends State<AssistOverlay>
                 child: AnimatedContainer(
                   duration: reduceAnim
                       ? Duration.zero
-                      : const Duration(milliseconds: 320),
+                      : const Duration(milliseconds: 300),
                   curve: Curves.easeOutCubic,
                   constraints: BoxConstraints(
-                    maxWidth: compact ? 236 : 420,
-                    minWidth: compact ? 196 : 300,
+                    maxWidth: compact ? 228 : 420,
+                    minWidth: compact ? 190 : 300,
                   ),
                   decoration: BoxDecoration(
                     color: _kIslandBlack,
-                    borderRadius: BorderRadius.circular(compact ? 24 : 34),
+                    borderRadius: BorderRadius.circular(compact ? 22 : 32),
                     border: Border.all(color: _kIslandBorder, width: 1.0),
                     boxShadow: const [
                       BoxShadow(
@@ -726,17 +730,24 @@ class _AssistOverlayState extends State<AssistOverlay>
                     ],
                   ),
                   padding: compact
-                      ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
-                      : const EdgeInsets.fromLTRB(20, 20, 20, 16),
-                  child: ClipRect(
-                    child: compact
-                        ? _buildCompactPill(mode, livingBear)
-                        : _buildExpandedIsland(
-                            mode,
-                            livingBear,
-                            leadLine,
-                            bodyLine,
-                          ),
+                      ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+                      : const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                  child: AnimatedSize(
+                    duration: reduceAnim
+                        ? Duration.zero
+                        : const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: ClipRect(
+                      child: compact
+                          ? _buildCompactPill(mode, livingBear)
+                          : _buildExpandedIsland(
+                              mode,
+                              livingBear,
+                              leadLine,
+                              bodyLine,
+                            ),
+                    ),
                   ),
                 ),
               ),
@@ -768,6 +779,7 @@ class _AssistOverlayState extends State<AssistOverlay>
             },
             child: Align(
               alignment: Alignment.centerRight,
+              heightFactor: 1.0,
               child: switch (mode) {
                 DynamicIslandMode.compactThinking => const Text(
                   'Thinking',
@@ -1162,7 +1174,7 @@ class _GoldWaveformBars extends StatelessWidget {
                         0.65 *
                             ((math.sin(phase + i * 0.9) + 1.0) * 0.5) *
                             level.clamp(0.25, 1.0))
-                  : 0.28;
+                  : (0.45 + 0.45 * ((math.sin(i * 1.15 + 0.6) + 1.0) * 0.5));
               final h = (maxHeight * envelope * wave).clamp(4.0, maxHeight);
               return Container(
                 width: 3.4,
