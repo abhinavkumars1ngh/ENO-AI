@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -16,26 +17,34 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * Bounded, non-blocking, un-dimmed Dynamic Island host Activity.
  *
- * - Never dims the underlying wallpaper or foreground app (`FLAG_DIM_BEHIND` cleared).
- * - Sizes the window tightly to the visible Dynamic Island surface with
- *   `FLAG_NOT_TOUCH_MODAL` (+ `FLAG_NOT_FOCUSABLE` unless explicitly typing),
- *   so all touches outside the visible ENO surface pass directly through to
- *   Instagram, Chrome, WhatsApp, or the home screen.
- * - Suppresses [EnoFloatingOverlayService] while visible so two ENO surfaces
- *   NEVER appear simultaneously, and hands live state back seamlessly when
- *   the user switches apps.
+ * Stability guarantees:
+ * - Starts immediately at fixed compact pill dimensions (232x48 dp) so no
+ *   oversized initial card flashes before listening.
+ * - Strictly idempotent `applyWindowBounds`: ignores duplicate identical calls
+ *   so WindowManager never re-layouts on audio/frame updates.
+ * - Never dims the underlying wallpaper or foreground app.
+ * - Suppresses [EnoFloatingOverlayService] while active so only one surface exists.
  */
 class EnoAssistActivity : FlutterActivity() {
+    companion object {
+        private const val TAG = "ENO_ISLAND"
+    }
+
     private var tools: EnoAndroidTools? = null
     private var sensorBridge: EnoSensorBridge? = null
     private var initialAction: String? = null
     private var lastReplyText: String = ""
     private var lastStatusLabel: String = "eno."
+    private var lastBoundsW: Int = -1
+    private var lastBoundsH: Int = -1
+    private var lastFocusable: Boolean? = null
+    private var lastCompact: Boolean? = null
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.d(TAG, "onCreate: initializing compact non-blocking island window")
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.addFlags(
@@ -55,8 +64,8 @@ class EnoAssistActivity : FlutterActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        // Start tightly bounded around the top island rather than full-screen.
-        applyWindowBounds(widthDp = 360f, heightDp = 240f, focusable = false, compact = false)
+        // Start directly in compact pill bounds — eliminates initial large-card flash.
+        applyWindowBounds(widthDp = 232f, heightDp = 48f, focusable = false, compact = true)
     }
 
     override fun onResume() {
@@ -105,7 +114,21 @@ class EnoAssistActivity : FlutterActivity() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val targetW = dp(widthDp).coerceIn(dp(180f), screenW)
-        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.62f).toInt())
+        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.58f).toInt())
+
+        // Strict idempotency: skip WindowManager relayout when bounds are unchanged.
+        if (targetW == lastBoundsW &&
+            targetH == lastBoundsH &&
+            focusable == lastFocusable &&
+            compact == lastCompact
+        ) {
+            return
+        }
+        lastBoundsW = targetW
+        lastBoundsH = targetH
+        lastFocusable = focusable
+        lastCompact = compact
+        Log.d(TAG, "applyWindowBounds: ${widthDp.toInt()}x${heightDp.toInt()}dp compact=$compact focusable=$focusable")
 
         val lp = window.attributes
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL

@@ -19,7 +19,9 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
+import java.util.concurrent.atomic.AtomicBoolean
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -51,12 +53,15 @@ import kotlin.math.sqrt
 class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     companion object {
+        private const val TAG = "ENO_OVERLAY"
         private const val CHANNEL_ID = "eno_floating_companion"
         private const val NOTIF_ID = 4912
         private const val ACTION_STOP = "local.eno.eno_mobile.STOP_FLOATING_OVERLAY"
 
         @Volatile
         private var activeInstance: EnoFloatingOverlayService? = null
+
+        private val overlayAttached = AtomicBoolean(false)
 
         @Volatile
         private var suppressedByActivity: Boolean = false
@@ -387,6 +392,11 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             }
         }
 
+        if (!overlayAttached.compareAndSet(false, true)) {
+            Log.d(TAG, "attachDynamicIslandOverlay: already attached, reusing single window")
+            return
+        }
+        Log.d(TAG, "attachDynamicIslandOverlay: adding single TYPE_APPLICATION_OVERLAY window")
         rootView = container
         if (suppressedByActivity) {
             container.visibility = View.GONE
@@ -398,13 +408,17 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(300L)
-                .setInterpolator(OvershootInterpolator(1.2f))
+                .setDuration(260L)
+                .setInterpolator(OvershootInterpolator(1.08f))
                 .start()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to attach overlay window", t)
+            overlayAttached.set(false)
             stopSelf()
         }
     }
+
+    private var bearSizeAnimator: ValueAnimator? = null
 
     private fun animateBearSize(targetDp: Int) {
         val bear = bearView ?: return
@@ -412,7 +426,8 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         val start = lp.width
         val end = dp(targetDp)
         if (start == end) return
-        ValueAnimator.ofInt(start, end).apply {
+        bearSizeAnimator?.cancel()
+        bearSizeAnimator = ValueAnimator.ofInt(start, end).apply {
             duration = 240L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
@@ -540,7 +555,11 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        Log.d(TAG, "onDestroy: removing single overlay window and stopping sensors")
+        bearSizeAnimator?.cancel()
+        bearSizeAnimator = null
         activeInstance = null
+        overlayAttached.set(false)
         try {
             sensorManager.unregisterListener(this)
         } catch (_: Throwable) {}
