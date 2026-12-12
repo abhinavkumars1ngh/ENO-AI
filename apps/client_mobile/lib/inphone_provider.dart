@@ -254,6 +254,8 @@ abstract interface class InPhoneBridge {
   });
   Future<void> cancelGeneration();
   Future<Map<Object?, Object?>> runBenchmark(String prompt);
+  Future<String?> getActiveMode();
+  Future<void> setActiveMode(String mode);
 }
 
 final class MethodChannelInPhoneBridge implements InPhoneBridge {
@@ -347,6 +349,22 @@ final class MethodChannelInPhoneBridge implements InPhoneBridge {
   @override
   Future<Map<Object?, Object?>> runBenchmark(String prompt) =>
       _invokeMap('runBenchmark', {'prompt': prompt});
+
+  @override
+  Future<String?> getActiveMode() async {
+    try {
+      return await _method.invokeMethod<String>('getActiveMode');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> setActiveMode(String mode) async {
+    try {
+      await _method.invokeMethod<Object?>('setActiveMode', {'mode': mode});
+    } catch (_) {}
+  }
 }
 
 class InPhoneController extends ChangeNotifier {
@@ -504,6 +522,9 @@ class InPhoneController extends ChangeNotifier {
       }
       lastError = statusMap['error'] as String?;
 
+      if (selectedModelId == null && statusMap['lastModelId'] is String) {
+        selectedModelId = statusMap['lastModelId'] as String;
+      }
       if (selectedModelId == null && catalogue.isNotEmpty) {
         final installed = catalogue.where((m) => m.installed);
         selectedModelId = installed.isNotEmpty
@@ -630,6 +651,16 @@ class InPhoneController extends ChangeNotifier {
     _turnCompleter = null;
     _onDelta = null;
     _turnBuffer.clear();
+  }
+
+  Future<String?> getSavedActiveMode() async {
+    if (!_isAndroid) return null;
+    return _bridge.getActiveMode();
+  }
+
+  Future<void> setSavedActiveMode(String mode) async {
+    if (!_isAndroid) return;
+    await _bridge.setActiveMode(mode);
   }
 
   Future<void> setBackend(String backend) async {

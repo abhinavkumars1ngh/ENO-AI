@@ -118,6 +118,9 @@ class _AssistOverlayState extends State<AssistOverlay> {
   late SurfacePresentation _presentation;
   bool _showDoneBadge = false;
   bool _showTypeBar = false;
+  bool _showFitness = false;
+  bool _loadingFitness = false;
+  Map<String, dynamic>? _healthSummary;
   bool _speakReplies = true;
 
   AssistVoicePreset _voicePreset = AssistVoicePreset.lewis;
@@ -126,6 +129,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
   String? _lastQuestion;
   String? _friendlyError;
 
+  late final InPhoneController _inPhone = InPhoneController(storage: _storage);
   InferenceMode _activeMode = InferenceMode.cloud;
   LocalPairingConfig? _pairing;
   CloudProvider _provider = CloudProvider.modeluxai;
@@ -187,9 +191,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final compact = _isCompact;
     final focusable = !compact && _showTypeBar;
     final widthDp = compact ? 232.0 : 376.0;
-    final heightDp = compact
-        ? 48.0
-        : (focusable ? 330.0 : 272.0);
+    final extraH = (_showTypeBar ? 58.0 : 0.0) + (_showFitness ? 86.0 : 0.0);
+    final heightDp = compact ? 48.0 : (286.0 + extraH);
     unawaited(
       _assistChannel
           .invokeMethod<void>('setWindowBounds', {
@@ -226,6 +229,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
       _presentation = next;
       if (next == SurfacePresentation.compact) {
         _showTypeBar = false;
+        _showFitness = false;
       } else {
         _showDoneBadge = false;
       }
@@ -233,7 +237,59 @@ class _AssistOverlayState extends State<AssistOverlay> {
     _pushDeterministicWindowBounds();
   }
 
+  Future<void> _refreshFitness({bool silent = false}) async {
+    if (!silent && mounted) setState(() => _loadingFitness = true);
+    try {
+      final raw = await _toolsChannel.invokeMethod<Object?>('getHealthSummary');
+      if (!mounted) return;
+      if (raw is Map) {
+        setState(() {
+          _healthSummary = Map<String, dynamic>.from(
+            raw.map((k, v) => MapEntry('$k', v)),
+          );
+          _loadingFitness = false;
+        });
+        return;
+      }
+    } catch (_) {}
+    if (!silent && mounted) setState(() => _loadingFitness = false);
+  }
+
+  Future<void> _cycleEngineMode() async {
+    final next = switch (_activeMode) {
+      InferenceMode.cloud => InferenceMode.inPhone,
+      InferenceMode.inPhone =>
+        _pairing != null ? InferenceMode.local : InferenceMode.cloud,
+      InferenceMode.local => InferenceMode.cloud,
+    };
+    setState(() {
+      _activeMode = next;
+      _friendlyError = null;
+    });
+    unawaited(_inPhone.setSavedActiveMode(next.name));
+    if (next == InferenceMode.inPhone) {
+      unawaited(_inPhone.refreshAll());
+    }
+  }
+
+  String get _engineChipLabel => switch (_activeMode) {
+    InferenceMode.inPhone =>
+      _inPhone.isReady ? 'InPhone · Offline' : 'InPhone',
+    InferenceMode.local => 'Mac Local',
+    InferenceMode.cloud => 'Cloud',
+  };
+
   Future<void> _loadConfig() async {
+    await _inPhone.init();
+    unawaited(_refreshFitness(silent: true));
+    try {
+      final savedNativeMode = await _inPhone.getSavedActiveMode();
+      if (savedNativeMode == 'inPhone') {
+        _activeMode = InferenceMode.inPhone;
+      } else if (savedNativeMode == 'local') {
+        _activeMode = InferenceMode.local;
+      }
+    } catch (_) {}
     try {
       final savedVoice = await _storage.read(key: _voiceKey);
       if (savedVoice == AssistVoicePreset.lucy.name) {
@@ -584,23 +640,31 @@ class _AssistOverlayState extends State<AssistOverlay> {
           answer =
               'On-device InPhone models are text-only right now. Switch to Cloud or Mac Local for photo questions.';
         } else {
-          final inPhone = InPhoneController(storage: _storage);
+          if (mounted) setState(() => _reply = '');
+          final streamed = StringBuffer();
           try {
-            await inPhone.init();
-            final res = await inPhone.sendTurn(
+            final res = await _inPhone.sendTurn(
               promptForModel,
               systemPrompt:
-                  'You are ENO (${_voicePreset.persona}), running offline on Android. Be concise, warm, and helpful.',
+                  'You are ENO (${_voicePreset.persona}), running completely offline on Android. Be concise, warm, and helpful.',
               onDelta: (delta) {
                 if (!mounted || _interaction.sessionToken != procToken) return;
+                streamed.write(delta);
                 if (!_isCompact) {
-                  setState(() => _reply += delta);
+                  setState(() => _reply = streamed.toString());
                 }
               },
             );
-            answer = res.text;
-          } finally {
-            inPhone.dispose();
+            answer = res.text.isNotEmpty
+                ? res.text
+                : streamed.toString().trim();
+            if (answer.isEmpty) {
+              failed = true;
+              answer = 'InPhone returned an empty reply. Please try again.';
+            }
+          } catch (e) {
+            failed = true;
+            answer = '$e'.replaceFirst('Bad state: ', '');
           }
         }
       } else {
@@ -749,6 +813,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     _submitTimer?.cancel();
     _interaction.removeListener(_onInteractionChanged);
     _interaction.dispose();
+    _inPhone.dispose();
     _soundLevel.dispose();
     _mascot.notifyListening(false);
     _mascot.notifyThinking(false);
@@ -1102,6 +1167,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
           ),
         ],
 
+        if (_showFitness) ...[
+          const SizedBox(height: 10),
+          _buildFitnessStrip(),
+        ],
+
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
@@ -1122,6 +1192,16 @@ class _AssistOverlayState extends State<AssistOverlay> {
               },
             ),
             _IslandPillButton(
+              icon: Icons.directions_walk_rounded,
+              label: _fitnessPillLabel,
+              highlight: _showFitness,
+              onTap: () {
+                setState(() => _showFitness = !_showFitness);
+                _pushDeterministicWindowBounds();
+                if (_showFitness) unawaited(_refreshFitness());
+              },
+            ),
+            _IslandPillButton(
               icon: Icons.camera_alt_outlined,
               label: 'Photo',
               onTap: () => _openCameraForQuestion(
@@ -1129,6 +1209,12 @@ class _AssistOverlayState extends State<AssistOverlay> {
                     ? _transcript.trim()
                     : 'What do you see in this photo?',
               ),
+            ),
+            _IslandPillButton(
+              icon: Icons.memory_rounded,
+              label: _engineChipLabel,
+              highlight: _activeMode == InferenceMode.inPhone,
+              onTap: _cycleEngineMode,
             ),
             _IslandPillButton(
               icon: _speakReplies
@@ -1162,6 +1248,138 @@ class _AssistOverlayState extends State<AssistOverlay> {
           ],
         ),
       ],
+    );
+  }
+
+  String get _fitnessPillLabel {
+    final steps = (_healthSummary?['steps'] as num?)?.toInt() ?? 0;
+    if (steps >= 1000) {
+      return '${(steps / 1000.0).toStringAsFixed(1)}k steps';
+    }
+    if (steps > 0) return '$steps steps';
+    return 'Fitness';
+  }
+
+  Widget _buildFitnessStrip() {
+    final h = _healthSummary;
+    final granted = h?['granted'] == true;
+    final steps = (h?['steps'] as num?)?.toInt() ?? 0;
+    final cal = (h?['calories'] as num?)?.toInt() ?? 0;
+    final sleepMin = (h?['sleepMinutes'] as num?)?.toInt() ?? 0;
+    final hr = (h?['heartRateBpm'] as num?)?.toInt();
+    final sleepText = sleepMin > 0
+        ? '${sleepMin ~/ 60}h ${sleepMin % 60}m'
+        : '--';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151918),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _kIslandBorder),
+      ),
+      child: _loadingFitness
+          ? const Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: _kWaveGold,
+                  ),
+                ),
+                SizedBox(width: 8),
+                Text(
+                  'Syncing Health Connect…',
+                  style: TextStyle(color: _kTextMuted, fontSize: 12),
+                ),
+              ],
+            )
+          : !granted
+          ? Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Connect Google Health in ENO to see live steps, sleep & HR.',
+                    style: TextStyle(color: _kTextMuted, fontSize: 11.5),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      await _toolsChannel.invokeMethod<void>(
+                        'requestHealthPermissions',
+                      );
+                    } catch (_) {}
+                    unawaited(_refreshFitness());
+                  },
+                  child: const Text(
+                    'Connect',
+                    style: TextStyle(color: _kWaveGold, fontSize: 12),
+                  ),
+                ),
+              ],
+            )
+          : Row(
+              children: [
+                _fitnessStat('Steps', '$steps'),
+                _fitnessStat('Sleep', sleepText),
+                _fitnessStat('HR', hr != null ? '$hr bpm' : '--'),
+                _fitnessStat('Kcal', '$cal'),
+                const Spacer(),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _ask('Give me a quick summary of my fitness today.'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x28E8D59E),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Text(
+                      'Ask',
+                      style: TextStyle(
+                        color: _kWaveGold,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _fitnessStat(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: _kTextMuted,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

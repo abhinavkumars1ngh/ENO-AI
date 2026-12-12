@@ -196,6 +196,16 @@ class _FakeInPhoneBridge implements InPhoneBridge {
     'sampleOutput': 'On-device AI keeps your thoughts private on your phone.',
   };
 
+  String activeMode = 'cloud';
+
+  @override
+  Future<String?> getActiveMode() async => activeMode;
+
+  @override
+  Future<void> setActiveMode(String mode) async {
+    activeMode = mode;
+  }
+
   Future<void> dispose() => _events.close();
 }
 

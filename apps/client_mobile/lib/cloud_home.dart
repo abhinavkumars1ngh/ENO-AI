@@ -186,6 +186,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       await local.loadSavedState();
       if (mounted) {
         activeMode = local.preferredMode;
+        unawaited(inPhone.setSavedActiveMode(activeMode.name));
       }
     } catch (_) {
       status = 'Protected storage unavailable. Reopen settings to retry.';
@@ -249,6 +250,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       status = '';
     });
     unawaited(local.savePreferredMode(target));
+    unawaited(inPhone.setSavedActiveMode(target.name));
     if (target == InferenceMode.inPhone) {
       unawaited(inPhone.refreshAll());
     }

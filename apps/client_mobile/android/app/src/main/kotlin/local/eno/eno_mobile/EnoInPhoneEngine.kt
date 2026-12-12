@@ -33,6 +33,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -46,12 +47,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Checks free RAM safety margin and runtime compatibility before loading any model.
  * - Zero internet required after model download; supports cancellation, verification, and benchmarking.
  */
-class EnoInPhoneEngine private constructor(private val appContext: Context) :
-    EventChannel.StreamHandler {
+class EnoInPhoneEngine private constructor(private val appContext: Context) {
 
     companion object {
         private const val TAG = "ENO_INPHONE"
         const val RUNTIME_VERSION = "0.20.1"
+        private const val PREFS_NAME = "eno_inphone_prefs"
+        private const val KEY_ACTIVE_MODE = "active_mode"
+        private const val KEY_LAST_MODEL = "last_model_id"
+        private const val KEY_LAST_BACKEND = "last_backend"
 
         @Volatile
         private var instance: EnoInPhoneEngine? = null
@@ -149,8 +153,10 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
     private val engineScope = CoroutineScope(SupervisorJob() + engineDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    private var eventSink: EventChannel.EventSink? = null
+    private val eventSinks = CopyOnWriteArraySet<EventChannel.EventSink>()
+    private val prefs by lazy {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Volatile
     private var state: String = "not_installed"
@@ -176,9 +182,13 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
 
     private fun emitEvent(map: Map<String, Any?>) {
         mainHandler.post {
-            try {
-                eventSink?.success(map)
-            } catch (_: Throwable) {}
+            for (sink in eventSinks) {
+                try {
+                    sink.success(map)
+                } catch (_: Throwable) {
+                    eventSinks.remove(sink)
+                }
+            }
         }
     }
 
@@ -197,9 +207,48 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
     }
 
     fun attach(messenger: BinaryMessenger) {
-        EventChannel(messenger, "local.eno/inphone_events").setStreamHandler(this)
+        EventChannel(messenger, "local.eno/inphone_events").setStreamHandler(
+            object : EventChannel.StreamHandler {
+                private var localSink: EventChannel.EventSink? = null
+
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    localSink?.let { eventSinks.remove(it) }
+                    localSink = events
+                    if (events != null) {
+                        eventSinks.add(events)
+                        mainHandler.post {
+                            try {
+                                events.success(
+                                    mapOf(
+                                        "type" to "status",
+                                        "state" to state,
+                                        "modelId" to loadedModelId,
+                                        "backend" to loadedBackend,
+                                        "error" to lastError,
+                                    )
+                                )
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    localSink?.let { eventSinks.remove(it) }
+                    localSink = null
+                }
+            }
+        )
         MethodChannel(messenger, "local.eno/inphone").setMethodCallHandler { call, result ->
             when (call.method) {
+                "getActiveMode" -> {
+                    val mode = prefs.getString(KEY_ACTIVE_MODE, "cloud") ?: "cloud"
+                    result.success(mode)
+                }
+                "setActiveMode" -> {
+                    val mode = call.argument<String>("mode") ?: "cloud"
+                    prefs.edit().putString(KEY_ACTIVE_MODE, mode).apply()
+                    result.success(true)
+                }
                 "getDeviceProfile" -> {
                     ioScope.launch {
                         val profile = buildDeviceProfile()
@@ -223,7 +272,8 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
                         mapOf(
                             "state" to state,
                             "modelId" to loadedModelId,
-                            "backend" to loadedBackend,
+                            "lastModelId" to prefs.getString(KEY_LAST_MODEL, null),
+                            "backend" to (if (loadedModelId != null) loadedBackend else prefs.getString(KEY_LAST_BACKEND, loadedBackend)),
                             "runtimeVersion" to RUNTIME_VERSION,
                             "error" to lastError,
                         )
@@ -274,15 +324,6 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
                 else -> result.notImplemented()
             }
         }
-    }
-
-    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-        eventSink = events
-        setStatus(state, lastError)
-    }
-
-    override fun onCancel(arguments: Any?) {
-        eventSink = null
     }
 
     // --------------------------------------------------------- Device Profile
@@ -689,6 +730,10 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
                 conversation = newConv
                 loadedModelId = spec.id
                 loadedBackend = backendName.lowercase()
+                prefs.edit()
+                    .putString(KEY_LAST_MODEL, spec.id)
+                    .putString(KEY_LAST_BACKEND, loadedBackend)
+                    .apply()
                 val loadMs = System.currentTimeMillis() - t0
                 Log.d(TAG, "Loaded ${spec.id} on $loadedBackend in ${loadMs}ms")
                 setStatus("ready")
