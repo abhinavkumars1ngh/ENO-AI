@@ -520,7 +520,7 @@ class EnoCalendarManager(private val context: Context) {
         val now = System.currentTimeMillis()
         val endLimit = now + daysAhead * 24L * 60L * 60L * 1000L
         val fmt = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
-        val dayFmt = SimpleDateFormat("EEE, MMM d · All day", Locale.getDefault())
+        val dayFmt = SimpleDateFormat("EEE, MMM d · 'All day'", Locale.getDefault())
         val calById = listCalendars().associateBy { it.id }
         val origins = managedOriginsByEventId()
         val events = mutableListOf<Map<String, Any?>>()

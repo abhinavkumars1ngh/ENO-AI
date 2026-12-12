@@ -372,7 +372,7 @@ class EnoAndroidTools(private val activity: Activity) {
         val now = System.currentTimeMillis()
         val endLimit = now + daysAhead * 24L * 60L * 60L * 1000L
         val fmt = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
-        val dayFmt = SimpleDateFormat("EEE, MMM d · All day", Locale.getDefault())
+        val dayFmt = SimpleDateFormat("EEE, MMM d · 'All day'", Locale.getDefault())
         val events = mutableListOf<Map<String, Any?>>()
 
         var primaryError: String? = null

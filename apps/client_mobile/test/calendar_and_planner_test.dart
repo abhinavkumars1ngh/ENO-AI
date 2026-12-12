@@ -114,6 +114,26 @@ void main() {
       expect(msg.toLowerCase(), isNot(contains("i've added")));
       expect(msg, contains('Calendar permission'));
     });
+
+    test('parses 6 a.m. dotted meridiem and strips boilerplate title', () {
+      final now = DateTime(2026, 12, 13, 2, 55);
+      final bare = parseCalendarMutation(
+        'create an event on my google calendar for 6 a.m.',
+        now: now,
+      );
+      expect(bare.kind, CalendarIntentKind.create);
+      expect(bare.start?.hour, 6);
+      expect(bare.start?.minute, 0);
+      expect(bare.title, 'ENO Event');
+
+      final named = parseCalendarMutation(
+        'create an event on my google calendar for 6 a.m. called Morning Run',
+        now: now,
+      );
+      expect(named.kind, CalendarIntentKind.create);
+      expect(named.start?.hour, 6);
+      expect(named.title, 'Morning Run');
+    });
   });
 
   group('EnoBear 12 poses', () {

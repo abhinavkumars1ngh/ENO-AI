@@ -40,7 +40,7 @@ final _deletePattern = RegExp(
 );
 
 final _calendarKeyword = RegExp(
-  r'\b(?:meeting|appointment|event|calendar|reminder|call|sync|standup|session|dinner|lunch|flight|dentist|doctor|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b',
+  r"\b(?:meeting|appointment|event|calendar|reminder|call|sync|standup|session|dinner|lunch|flight|dentist|doctor|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?::\d{2})?\s*(?:a\.?\s*m\.?|p\.?\s*m\.?|o'?clock))\b",
   caseSensitive: false,
 );
 
@@ -141,13 +141,13 @@ int? _extractReminderMinutes(String text) {
   bool explicitTime = false;
 
   final timeMatch = RegExp(
-    r'\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b',
+    r"(?:\b(?:at|for|from|around)\s+)?\b(\d{1,2})(?::(\d{2}))?\s*(a\.?\s*m\.?|p\.?\s*m\.?)(?=\s|$|[.,!?])",
     caseSensitive: false,
   ).firstMatch(lower);
   if (timeMatch != null) {
     var h = int.parse(timeMatch.group(1)!);
     final m = int.tryParse(timeMatch.group(2) ?? '0') ?? 0;
-    final mer = timeMatch.group(3)!.toLowerCase();
+    final mer = timeMatch.group(3)!.replaceAll(RegExp(r'[\s.]'), '').toLowerCase();
     if (mer == 'pm' && h < 12) h += 12;
     if (mer == 'am' && h == 12) h = 0;
     hour = h;
@@ -197,6 +197,32 @@ int? _extractReminderMinutes(String text) {
 }
 
 String _cleanTitle(String raw) {
+  // If user explicitly named the event ("called X", "titled X", "named X"),
+  // preserve words like "Morning" inside the explicit title.
+  final named = RegExp(
+    r'\b(?:called|titled|named)\s+(.+)$',
+    caseSensitive: false,
+  ).firstMatch(raw);
+  if (named != null) {
+    return named
+        .group(1)!
+        .replaceAll(
+          RegExp(
+            r'\b(?:on|to|in)\s+(?:my\s+|the\s+)?(?:google\s+)?calendar\b',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r"(?:\b(?:at|for|from|around)\s+)?\b\d{1,2}(?::\d{2})?\s*(?:a\.?\s*m\.?|p\.?\s*m\.?|o'?clock)(?=\s|$|[.,!?])",
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
   var s = raw
       .replaceAll(
         RegExp(
@@ -214,7 +240,7 @@ String _cleanTitle(String raw) {
       )
       .replaceAll(
         RegExp(
-          r'\b(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b',
+          r"(?:\b(?:at|for|from|around)\s+)?\b\d{1,2}(?::\d{2})?\s*(?:a\.?\s*m\.?|p\.?\s*m\.?|o'?clock)(?=\s|$|[.,!?])",
           caseSensitive: false,
         ),
         '',
@@ -231,13 +257,27 @@ String _cleanTitle(String raw) {
         '',
       )
       .replaceAll(
-        RegExp(r'^(?:a|an|my|the)\s+', caseSensitive: false),
+        RegExp(
+          r'^(?:a|an|my|the)\s+(?:calendar\s+)?(?:event|reminder)?\s*',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'^(?:event|reminder)\s+(?:for|about|called|named|titled)?\s*', caseSensitive: false),
         '',
       )
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
-  if (s.endsWith(' to') || s.endsWith(' on') || s.endsWith(' at')) {
-    s = s.substring(0, s.length - 3).trim();
+  while (s.endsWith(' to') ||
+      s.endsWith(' on') ||
+      s.endsWith(' at') ||
+      s.endsWith(' for')) {
+    s = s.replaceFirst(RegExp(r'\s+(?:to|on|at|for)$', caseSensitive: false), '').trim();
+  }
+  final low = s.toLowerCase();
+  if (low == 'event' || low == 'reminder' || low == 'for' || low == 'at') {
+    return '';
   }
   return s;
 }
