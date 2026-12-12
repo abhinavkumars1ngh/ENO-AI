@@ -28,6 +28,10 @@ android {
         release {
             // Release APKs are signed externally via scripts/sign-android-beta.sh
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

@@ -483,7 +483,16 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) :
                 }
                 emitEvent(
                     mapOf(
-                        "type" to "download_complete",
+                        "type" to "download_progress",
+                        "modelId" to spec.id,
+                        "downloadedBytes" to target.length(),
+                        "totalBytes" to target.length(),
+                        "percent" to 100,
+                    )
+                )
+                emitEvent(
+                    mapOf(
+                        "type" to "download_done",
                         "modelId" to spec.id,
                         "bytes" to target.length(),
                     )

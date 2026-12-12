@@ -528,6 +528,9 @@ class InPhoneController extends ChangeNotifier {
         engineState = next;
         loadedModelId = event['modelId'] as String?;
         lastError = event['error'] as String?;
+        if (next != InPhoneEngineState.downloading) {
+          downloadingModelId = null;
+        }
         _notify();
         break;
       case 'download_progress':
@@ -539,6 +542,7 @@ class InPhoneController extends ChangeNotifier {
         _notify();
         break;
       case 'download_done':
+      case 'download_complete':
         downloadingModelId = null;
         downloadProgressPercent = 100;
         final doneId = event['modelId'] as String?;
