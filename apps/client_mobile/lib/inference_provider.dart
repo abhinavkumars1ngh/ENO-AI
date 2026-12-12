@@ -9,7 +9,7 @@ import 'audio/device_pcm.dart';
 import 'audio/pcm.dart';
 import 'cloud.dart';
 
-enum InferenceMode { cloud, local }
+enum InferenceMode { cloud, local, inPhone }
 
 enum LocalConnectionStatus {
   disconnected,
@@ -494,9 +494,11 @@ class LocalInferenceController extends ChangeNotifier {
       final raw = await _storage.read(key: storageKey);
       if (raw != null && raw.isNotEmpty) {
         final data = jsonDecode(raw) as Map<String, dynamic>;
-        preferredMode = (data['active_mode'] == 'local')
-            ? InferenceMode.local
-            : InferenceMode.cloud;
+        preferredMode = switch (data['active_mode']) {
+          'local' => InferenceMode.local,
+          'inPhone' => InferenceMode.inPhone,
+          _ => InferenceMode.cloud,
+        };
         if (data['pairing'] is Map<String, dynamic>) {
           config = LocalPairingConfig.fromJson(
             data['pairing'] as Map<String, dynamic>,

@@ -167,6 +167,7 @@ class EnoAssistActivity : FlutterActivity() {
             ?: intent?.getStringExtra("eno_action")
         tools = EnoAndroidTools(this).also { it.attach(engine.dartExecutor.binaryMessenger) }
         sensorBridge = EnoSensorBridge(this).also { it.attach(engine.dartExecutor.binaryMessenger) }
+        EnoInPhoneEngine.getInstance(applicationContext).attach(engine.dartExecutor.binaryMessenger)
 
         MethodChannel(engine.dartExecutor.binaryMessenger, "local.eno/assist")
             .setMethodCallHandler { call, result ->

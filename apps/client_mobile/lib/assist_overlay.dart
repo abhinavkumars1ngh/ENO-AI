@@ -12,6 +12,7 @@ import 'camera_sheet.dart';
 import 'cloud.dart';
 import 'eno_voice.dart';
 import 'inference_provider.dart';
+import 'inphone_provider.dart';
 import 'interaction_state.dart';
 import 'local_shortcut.dart';
 import 'mascot/mascot_engine.dart';
@@ -246,6 +247,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
         if (decoded is Map<String, dynamic>) {
           if (decoded['active_mode'] == 'local') {
             _activeMode = InferenceMode.local;
+          } else if (decoded['active_mode'] == 'inPhone') {
+            _activeMode = InferenceMode.inPhone;
           }
           if (decoded['pairing'] is Map<String, dynamic>) {
             _pairing = LocalPairingConfig.fromJson(
@@ -574,6 +577,31 @@ class _AssistOverlayState extends State<AssistOverlay> {
             mode: _mode,
             jpeg: photo,
           );
+        }
+      } else if (_activeMode == InferenceMode.inPhone) {
+        if (photo != null) {
+          failed = true;
+          answer =
+              'On-device InPhone models are text-only right now. Switch to Cloud or Mac Local for photo questions.';
+        } else {
+          final inPhone = InPhoneController(storage: _storage);
+          try {
+            await inPhone.init();
+            final res = await inPhone.sendTurn(
+              promptForModel,
+              systemPrompt:
+                  'You are ENO (${_voicePreset.persona}), running offline on Android. Be concise, warm, and helpful.',
+              onDelta: (delta) {
+                if (!mounted || _interaction.sessionToken != procToken) return;
+                if (!_isCompact) {
+                  setState(() => _reply += delta);
+                }
+              },
+            );
+            answer = res.text;
+          } finally {
+            inPhone.dispose();
+          }
         }
       } else {
         if (_apiKey.trim().isEmpty || _model.trim().isEmpty) {

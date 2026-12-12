@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity(), RecognitionListener {
         sensorBridge = EnoSensorBridge(this).also {
             it.attach(engine.dartExecutor.binaryMessenger)
         }
+        EnoInPhoneEngine.getInstance(applicationContext).attach(engine.dartExecutor.binaryMessenger)
         MethodChannel(engine.dartExecutor.binaryMessenger, "local.eno/dictation")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -15,6 +15,8 @@ import 'generated_reply.dart';
 import 'google_models.dart';
 import 'conversation_views.dart';
 import 'inference_provider.dart';
+import 'inphone_provider.dart';
+import 'inphone_settings.dart';
 import 'local_settings.dart';
 import 'mascot/eno_space_page.dart';
 import 'mascot/floating_companion.dart';
@@ -48,12 +50,14 @@ class CloudHome extends StatefulWidget {
   final PhotoSession Function() createPhotoSession;
   final CloudTurn Function() createTurn;
   final LocalInferenceController? localController;
+  final InPhoneController? inPhoneController;
 
   const CloudHome({
     super.key,
     this.createTurn = CloudTurn.new,
     this.createPhotoSession = DevicePhotoSession.new,
     this.localController,
+    this.inPhoneController,
   });
 
   @override
@@ -76,6 +80,9 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   late final LocalInferenceController local;
   bool _ownsLocalController = false;
+  late final InPhoneController inPhone;
+  bool _ownsInPhoneController = false;
+  bool _inPhoneBusy = false;
   InferenceMode activeMode = InferenceMode.cloud;
 
   bool speakChatReplies = false;
@@ -92,6 +99,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
   Timer? _sendWatchdog;
 
   bool get isLocal => activeMode == InferenceMode.local;
+  bool get isInPhone => activeMode == InferenceMode.inPhone;
 
   @override
   void initState() {
@@ -102,6 +110,12 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       _ownsLocalController = true;
       local = LocalInferenceController(secureStorage: storage);
     }
+    if (widget.inPhoneController != null) {
+      inPhone = widget.inPhoneController!;
+    } else {
+      _ownsInPhoneController = true;
+      inPhone = InPhoneController(storage: storage);
+    }
     local.onVoiceRequest = (text) {
       if (mounted && isLocal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         unawaited(_send(question: text));
@@ -109,6 +123,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     };
     local.onCameraToolRequested = _captureForLocalTool;
     local.addListener(_onLocalChanged);
+    inPhone.addListener(_onInPhoneChanged);
+    unawaited(inPhone.init());
     WidgetsBinding.instance.addObserver(this);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       siriCamera.setMethodCallHandler((_) async => _checkSiriCamera());
@@ -121,6 +137,34 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {});
     if (isLocal && !voiceView) _bottom();
+  }
+
+  void _onInPhoneChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  String _inPhoneSystemPrompt() {
+    final style = mode == 'Academic'
+        ? 'Be structured, precise, and clear.'
+        : 'Be warm, concise, natural, and conversational.';
+    return 'You are ENO, a personal AI companion (persona: $persona). '
+        'You are running completely offline on the user\'s Android phone. '
+        '$style Keep replies helpful and direct.';
+  }
+
+  Future<void> _openInPhoneSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => InPhoneSettingsPage(
+          controller: inPhone,
+          systemPrompt: _inPhoneSystemPrompt(),
+        ),
+      ),
+    );
+    if (mounted) {
+      unawaited(inPhone.refreshAll());
+    }
   }
 
   Future<void> _load() async {
@@ -193,7 +237,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         listening ||
         preparing ||
         speaking ||
-        local.isBusy) {
+        local.isBusy ||
+        _inPhoneBusy) {
       setState(() {
         status = 'Cancel or wait for the current turn before switching modes.';
       });
@@ -204,6 +249,9 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       status = '';
     });
     unawaited(local.savePreferredMode(target));
+    if (target == InferenceMode.inPhone) {
+      unawaited(inPhone.refreshAll());
+    }
   }
 
   Future<void> _openLocalSettings() async {
@@ -602,6 +650,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (turn != null ||
         listening ||
         local.isBusy ||
+        _inPhoneBusy ||
         draft.isEmpty ||
         draft.characters.length > 2000) {
       return;
@@ -843,6 +892,93 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         generateImage: wantsImageGen,
       );
       _bottom();
+      return;
+    }
+
+    // ------------------------------------------------------------ InPhone On-Device Execution (Never Calls Cloud or Mac)
+    if (isInPhone) {
+      if (decision?.photo != null) {
+        setState(() {
+          status =
+              'On-device InPhone models are text-only right now. Switch explicitly to Cloud or Mac Local for photo questions.';
+        });
+        return;
+      }
+      FocusManager.instance.primaryFocus?.unfocus();
+      final token = ++epoch;
+      final id = ++turnId;
+      final badge = inPhone.compactLabel;
+      MascotEngine.instance.notifyThinking(true);
+      setState(() {
+        _inPhoneBusy = true;
+        input.clear();
+        status = 'Turn $id · Running on this phone…';
+        history.add(ChatLine(true, draft));
+        history.add(ChatLine(false, '', streaming: true, modelBadge: badge));
+      });
+      _bottom();
+
+      try {
+        final streamed = StringBuffer();
+        final res = await inPhone.sendTurn(
+          draft,
+          systemPrompt: _inPhoneSystemPrompt(),
+          onDelta: (delta) {
+            if (!mounted || epoch != token) return;
+            streamed.write(delta);
+            setState(() {
+              if (history.isNotEmpty && !history.last.user) {
+                history[history.length - 1] = ChatLine(
+                  false,
+                  streamed.toString(),
+                  streaming: true,
+                  modelBadge: inPhone.compactLabel,
+                );
+              }
+            });
+            if (!voiceView) _bottom();
+          },
+        );
+        if (!mounted || epoch != token) return;
+        MascotEngine.instance.notifyThinking(false);
+        final finalReply = res.text.isNotEmpty
+            ? res.text
+            : streamed.toString().trim();
+        final display = finalReply.isEmpty
+            ? (res.cancelled ? 'Stopped.' : 'No response generated.')
+            : finalReply;
+        setState(() {
+          _inPhoneBusy = false;
+          if (history.isNotEmpty && !history.last.user) {
+            history[history.length - 1] = ChatLine(
+              false,
+              display,
+              streaming: false,
+              cancelled: res.cancelled,
+              modelBadge: inPhone.compactLabel,
+            );
+          }
+          status = res.cancelled
+              ? 'Stopped'
+              : (res.tokensPerSec > 0
+                    ? '${inPhone.compactLabel} · ${res.tokensPerSec.toStringAsFixed(1)} tok/s'
+                    : inPhone.compactLabel);
+        });
+        _bottom();
+        if (!res.cancelled && finalReply.isNotEmpty && (voiceView || speakChatReplies)) {
+          await _read(finalReply);
+        }
+      } catch (e) {
+        if (!mounted || epoch != token) return;
+        MascotEngine.instance.notifyThinking(false);
+        setState(() {
+          _inPhoneBusy = false;
+          if (history.isNotEmpty && !history.last.user && history.last.text.isEmpty) {
+            history.removeLast();
+          }
+          status = '$e'.replaceFirst('Bad state: ', '');
+        });
+      }
       return;
     }
 
@@ -1159,6 +1295,10 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (local.isBusy) {
       unawaited(local.cancelActiveTurn(bargeIn: false));
     }
+    if (_inPhoneBusy || inPhone.isGenerating) {
+      _inPhoneBusy = false;
+      unawaited(inPhone.cancelGeneration());
+    }
   }
 
   @override
@@ -1191,11 +1331,15 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     local.onVoiceRequest = null;
     local.onCameraToolRequested = null;
     local.removeListener(_onLocalChanged);
+    inPhone.removeListener(_onInPhoneChanged);
     WidgetsBinding.instance.removeObserver(this);
     MascotEngine.instance.setAppLifecycleActive(false);
     _stop();
     if (_ownsLocalController) {
       local.dispose();
+    }
+    if (_ownsInPhoneController) {
+      inPhone.dispose();
     }
     input.dispose();
     scroll.dispose();
@@ -1210,7 +1354,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         listening ||
         preparing ||
         speaking ||
-        local.isBusy;
+        local.isBusy ||
+        _inPhoneBusy;
     final activeHistory = isLocal ? local.history : history;
     final latestReply = activeHistory.isNotEmpty && !activeHistory.last.user
         ? activeHistory.last : null;
@@ -1361,7 +1506,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
             children: [
-              // ------------------------------------------------------------ Cloud / Local Mode Selector Bar
+              // ------------------------------------------------------------ Cloud / Mac Local / InPhone Selector Bar
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -1369,7 +1514,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                   children: [
                     ChoiceChip(
                       label: const Text('Cloud Mode'),
-                      selected: !isLocal,
+                      selected: activeMode == InferenceMode.cloud,
                       onSelected: (_) => _switchMode(InferenceMode.cloud),
                     ),
                     const SizedBox(width: 8),
@@ -1378,12 +1523,32 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                       selected: isLocal,
                       onSelected: (_) => _switchMode(InferenceMode.local),
                     ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      avatar: const Icon(Icons.memory_rounded, size: 16),
+                      label: const Text('InPhone'),
+                      selected: isInPhone,
+                      onSelected: (_) => _switchMode(InferenceMode.inPhone),
+                    ),
                     if (isLocal && local.isPaired) ...[
                       const SizedBox(width: 8),
                       ActionChip(
                         avatar: const Icon(Icons.memory, size: 16),
                         label: Text(local.activeModel ?? 'Select Mac model'),
                         onPressed: busy ? null : _pickLocalModelSheet,
+                      ),
+                    ],
+                    if (isInPhone) ...[
+                      const SizedBox(width: 8),
+                      ActionChip(
+                        avatar: Icon(
+                          inPhone.isReady
+                              ? Icons.offline_bolt_rounded
+                              : Icons.download_for_offline_outlined,
+                          size: 16,
+                        ),
+                        label: Text(inPhone.compactLabel),
+                        onPressed: busy ? null : _openInPhoneSettings,
                       ),
                     ],
                   ],
@@ -1484,9 +1649,20 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                       wantAudio: speakChatReplies,
                                     ),
                             ))
-                    : (voiceView || keyValue.isEmpty
+                    : (voiceView || (!isInPhone && keyValue.isEmpty)
                           ? VoiceSurface(
-                              heading: keyValue.isEmpty
+                              heading: isInPhone
+                                  ? (!inPhone.isReady &&
+                                            !inPhone.catalogue.any((m) => m.installed)
+                                        ? 'Set up InPhone model'
+                                        : speaking
+                                        ? 'Speaking'
+                                        : _inPhoneBusy
+                                        ? 'Thinking on phone'
+                                        : listening
+                                        ? 'Listening'
+                                        : 'Talk to $persona')
+                                  : keyValue.isEmpty
                                   ? 'Connect to ${provider.label}'
                                   : speaking
                                   ? 'Speaking'
@@ -1495,31 +1671,60 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                   : listening
                                   ? 'Listening'
                                   : 'Talk to $persona',
+                              subtitleBadge: isInPhone ? inPhone.statusBanner : null,
                               preferChart: preferChart,
                               replyKey: history.length,
                               showReply: !listening && (turn == null || speaking) && history.isNotEmpty && !history.last.user,
-                              completedReply: (turn == null || speaking) && history.isNotEmpty && !history.last.user && !history.last.streaming && !history.last.cancelled,
-                              detail: turn != null && !speaking
-                                  ? input.text
+                              completedReply: (turn == null && !_inPhoneBusy || speaking) && history.isNotEmpty && !history.last.user && !history.last.streaming && !history.last.cancelled,
+                              detail: (turn != null || _inPhoneBusy) && !speaking
+                                  ? (history.isNotEmpty && !history.last.user && history.last.text.isNotEmpty
+                                        ? history.last.text
+                                        : input.text)
                                   : (history.isEmpty ? '' : history.last.text),
                               active:
                                   listening ||
                                   preparing ||
                                   turn != null ||
+                                  _inPhoneBusy ||
                                   speaking,
-                              icon: keyValue.isEmpty
+                              icon: isInPhone
+                                  ? (!inPhone.isReady &&
+                                            !inPhone.catalogue.any((m) => m.installed)
+                                        ? Icons.memory_rounded
+                                        : (listening || speaking || _inPhoneBusy)
+                                        ? Icons.stop_rounded
+                                        : Icons.mic)
+                                  : keyValue.isEmpty
                                   ? Icons.tune
                                   : listening || speaking || turn != null
                                   ? Icons.stop_rounded
                                   : Icons.mic,
-                              action: keyValue.isEmpty
+                              action: isInPhone
+                                  ? (!inPhone.isReady &&
+                                            !inPhone.catalogue.any((m) => m.installed)
+                                        ? 'Download InPhone model'
+                                        : (speaking || _inPhoneBusy)
+                                        ? 'Stop'
+                                        : listening
+                                        ? 'Finish dictation'
+                                        : 'Tap to talk')
+                                  : keyValue.isEmpty
                                   ? 'Set up cloud chat'
                                   : speaking || turn != null
                                   ? 'Stop'
                                   : listening
                                   ? 'Finish dictation'
                                   : 'Tap to talk',
-                              actionLabel: keyValue.isEmpty
+                              actionLabel: isInPhone
+                                  ? (!inPhone.isReady &&
+                                            !inPhone.catalogue.any((m) => m.installed)
+                                        ? 'Open InPhone model manager'
+                                        : (_inPhoneBusy || speaking)
+                                        ? 'Stop current turn'
+                                        : listening
+                                        ? 'Finish dictation'
+                                        : 'Dictate to InPhone')
+                                  : keyValue.isEmpty
                                   ? 'Cloud setup'
                                   : turn != null || speaking
                                   ? 'Stop current turn'
@@ -1528,6 +1733,13 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                   : 'Dictate draft',
                               onAction: !ready || preparing
                                   ? null
+                                  : isInPhone
+                                  ? (!inPhone.isReady &&
+                                            !inPhone.catalogue.any((m) => m.installed)
+                                        ? _openInPhoneSettings
+                                        : (_inPhoneBusy || speaking)
+                                        ? _stopTurn
+                                        : _dictate)
                                   : keyValue.isEmpty
                                   ? _settings
                                   : (turn != null || speaking)
@@ -1562,7 +1774,10 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                   child: const Text('Switch explicitly to Cloud Mode'),
                 ),
               if (!voiceView &&
-                  (turn != null || speaking || (isLocal && local.isBusy)))
+                  (turn != null ||
+                      speaking ||
+                      _inPhoneBusy ||
+                      (isLocal && local.isBusy)))
                 TextButton(onPressed: _stopTurn, child: const Text('Stop')),
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -1592,10 +1807,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                     ? null
                                     : local.toggleVoiceRecording)
                               : (!ready ||
-                                        keyValue.isEmpty ||
+                                        (!isInPhone && keyValue.isEmpty) ||
                                         preparing ||
                                         speaking ||
-                                        turn != null
+                                        turn != null ||
+                                        _inPhoneBusy
                                     ? null
                                     : _dictate),
                           icon: Icon(
@@ -1613,13 +1829,15 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                               !preparing &&
                               turn == null &&
                               !local.isBusy &&
+                              !_inPhoneBusy &&
                               (isLocal
                                   ? (local.isPaired ||
                                         defaultTargetPlatform ==
                                             TargetPlatform.iOS ||
                                         defaultTargetPlatform ==
                                             TargetPlatform.android)
-                                  : (keyValue.isNotEmpty ||
+                                  : (isInPhone ||
+                                        keyValue.isNotEmpty ||
                                         defaultTargetPlatform ==
                                             TargetPlatform.iOS ||
                                         defaultTargetPlatform ==
@@ -1631,6 +1849,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                           decoration: InputDecoration(
                             hintText: isLocal
                                 ? 'Message your Mac privately'
+                                : isInPhone
+                                ? 'Message Eno on this phone (offline)'
                                 : (voiceView
                                       ? 'Review or type a message'
                                       : 'Message Eno'),
@@ -1656,14 +1876,18 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                 ? 'Check Apple Health'
                                 : isLocal
                                 ? 'Send privately to Mac'
+                                : isInPhone
+                                ? 'Send on this phone (offline)'
                                 : 'Send to ${provider.label}',
                             onPressed:
                                 (!ready ||
                                         listening ||
                                         preparing ||
                                         turn != null ||
-                                        local.isBusy) ||
+                                        local.isBusy ||
+                                        _inPhoneBusy) ||
                                     (!localIntent &&
+                                        !isInPhone &&
                                         defaultTargetPlatform !=
                                             TargetPlatform.android &&
                                         (isLocal
