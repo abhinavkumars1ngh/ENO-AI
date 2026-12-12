@@ -106,6 +106,11 @@ class _AssistOverlayState extends State<AssistOverlay>
   // Stable key preserves LivingEnoBear state & animation continuity across
   // every compact <-> expanded Dynamic Island morph!
   final GlobalKey _mascotKey = GlobalKey(debugLabel: 'eno_island_mascot');
+  final GlobalKey _islandBoxKey = GlobalKey(debugLabel: 'eno_island_bounds');
+  double _lastReportedW = 0;
+  double _lastReportedH = 0;
+  bool _lastReportedFocusable = false;
+  bool _lastReportedCompact = false;
 
   final _input = TextEditingController();
   final _speech = SpeechToText();
@@ -679,8 +684,68 @@ class _AssistOverlayState extends State<AssistOverlay>
       await _mascot.requestAndroidOverlayPermission();
       return;
     }
+    try {
+      final handedOff =
+          await _assistChannel.invokeMethod<bool>('handOffToOverlay', {
+            'status': _thinking
+                ? 'Thinking'
+                : _listening
+                ? 'Listening'
+                : _showDonePill
+                ? 'Done ✓'
+                : 'eno.',
+            'reply': _reply,
+          }) ??
+          false;
+      if (handedOff) return;
+    } catch (_) {}
     await _mascot.setAndroidFloatingOverlayEnabled(true);
     await _dismiss();
+  }
+
+  void _syncNativeWindowBounds({required bool compact}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final box =
+          _islandBoxKey.currentContext?.findRenderObject() as RenderBox?;
+      final w = box != null ? (box.size.width + 24.0) : (compact ? 228.0 : 380.0);
+      final h = box != null ? (box.size.height + 24.0) : (compact ? 54.0 : 240.0);
+      final focusable = _showTypeBar;
+      if ((w - _lastReportedW).abs() < 2 &&
+          (h - _lastReportedH).abs() < 2 &&
+          focusable == _lastReportedFocusable &&
+          compact == _lastReportedCompact) {
+        return;
+      }
+      _lastReportedW = w;
+      _lastReportedH = h;
+      _lastReportedFocusable = focusable;
+      _lastReportedCompact = compact;
+      unawaited(
+        _assistChannel
+            .invokeMethod<void>('setWindowBounds', {
+              'widthDp': w,
+              'heightDp': h,
+              'focusable': focusable,
+              'compact': compact,
+            })
+            .catchError((_) {}),
+      );
+      unawaited(
+        _assistChannel
+            .invokeMethod<void>('syncIslandContent', {
+              'status': _thinking
+                  ? 'Thinking'
+                  : _listening
+                  ? 'Listening'
+                  : _showDonePill
+                  ? 'Done ✓'
+                  : 'eno.',
+              'reply': _reply,
+            })
+            .catchError((_) {}),
+      );
+    });
   }
 
   Future<void> _speak(String text, {bool waitForCompletion = false}) async {
@@ -786,85 +851,71 @@ class _AssistOverlayState extends State<AssistOverlay>
     );
 
     final (leadLine, bodyLine) = _splitReplyLead(_reply);
+    _syncNativeWindowBounds(compact: compact);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          // Tap outside the Dynamic Island to dismiss smoothly into the cutout.
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _dismiss,
-              child: const SizedBox.expand(),
-            ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: compact
+                ? (topInset > 24 ? (topInset - 36) / 2 : 4.0).clamp(2.0, 10.0)
+                : 4.0,
+            left: 10,
+            right: 10,
           ),
-
-          // Dynamic Island: compact pill hugs the camera cutout band;
-          // expanded island sits slightly below the status bar for clean clearance.
-          Align(
+          child: ScaleTransition(
+            scale: CurvedAnimation(
+              parent: _islandAppearCtrl,
+              curve: Curves.easeOutCubic,
+            ),
             alignment: Alignment.topCenter,
-            child: Padding(
-              padding: EdgeInsets.only(
-                top: compact
-                    ? (topInset > 24 ? (topInset - 36) / 2 : 6.0)
-                          .clamp(4.0, 14.0)
-                    : (topInset + 8.0),
-                left: 12,
-                right: 12,
+            child: AnimatedContainer(
+              key: _islandBoxKey,
+              duration: reduceAnim
+                  ? Duration.zero
+                  : const Duration(milliseconds: 340),
+              curve: Curves.easeOutCubic,
+              constraints: BoxConstraints(
+                maxWidth: compact ? 228 : 400,
+                minWidth: compact ? 186 : 296,
               ),
-              child: ScaleTransition(
-                scale: CurvedAnimation(
-                  parent: _islandAppearCtrl,
-                  curve: Curves.easeOutBack,
-                ),
+              decoration: BoxDecoration(
+                color: _kIslandBlack,
+                borderRadius: BorderRadius.circular(compact ? 22 : 30),
+                border: Border.all(color: _kIslandBorder, width: 1.0),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x55000000),
+                    blurRadius: 20,
+                    offset: Offset(0, 8),
+                  ),
+                ],
+              ),
+              padding: compact
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+                  : const EdgeInsets.fromLTRB(18, 14, 16, 14),
+              child: AnimatedSize(
+                duration: reduceAnim
+                    ? Duration.zero
+                    : const Duration(milliseconds: 300),
+                curve: Curves.easeOutCubic,
                 alignment: Alignment.topCenter,
-                child: AnimatedContainer(
-                  duration: reduceAnim
-                      ? Duration.zero
-                      : const Duration(milliseconds: 300),
-                  curve: Curves.easeOutCubic,
-                  constraints: BoxConstraints(
-                    maxWidth: compact ? 228 : 420,
-                    minWidth: compact ? 190 : 300,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _kIslandBlack,
-                    borderRadius: BorderRadius.circular(compact ? 22 : 32),
-                    border: Border.all(color: _kIslandBorder, width: 1.0),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x70000000),
-                        blurRadius: 26,
-                        offset: Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  padding: compact
-                      ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
-                      : const EdgeInsets.fromLTRB(20, 18, 20, 16),
-                  child: AnimatedSize(
-                    duration: reduceAnim
-                        ? Duration.zero
-                        : const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: ClipRect(
-                      child: compact
-                          ? _buildCompactPill(mode, livingBear)
-                          : _buildExpandedIsland(
-                              mode,
-                              livingBear,
-                              leadLine,
-                              bodyLine,
-                            ),
-                    ),
-                  ),
+                child: ClipRect(
+                  child: compact
+                      ? _buildCompactPill(mode, livingBear)
+                      : _buildExpandedIsland(
+                          mode,
+                          livingBear,
+                          leadLine,
+                          bodyLine,
+                        ),
                 ),
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -971,16 +1022,20 @@ class _AssistOverlayState extends State<AssistOverlay>
                     )
                   : Row(
                       children: [
-                        const Flexible(
-                          child: Text(
-                            'eno.',
-                            maxLines: 1,
-                            overflow: TextOverflow.clip,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 21,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
+                        Flexible(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => setState(() => _userCollapsed = true),
+                            child: const Text(
+                              'eno.',
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
+                              ),
                             ),
                           ),
                         ),
@@ -995,44 +1050,58 @@ class _AssistOverlayState extends State<AssistOverlay>
                                     ? _mascot.mouthOpenness.clamp(0.25, 1.0)
                                     : 0.25,
                                 barCount: 7,
-                                maxHeight: 24,
+                                maxHeight: 22,
                               ),
                             ),
                           ),
-                        if (hasReply) ...[
-                          const SizedBox(width: 4),
+                        const SizedBox(width: 4),
+                        if (hasReply)
                           IconButton(
                             tooltip: 'Float while using phone',
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
+                              minWidth: 26,
+                              minHeight: 26,
                             ),
                             icon: const Icon(
                               Icons.picture_in_picture_alt_rounded,
                               color: _kWaveGold,
-                              size: 17,
+                              size: 16,
                             ),
                             onPressed: _pinToFloatingOverlay,
                           ),
-                          IconButton(
-                            tooltip: 'Collapse to pill',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
-                            ),
-                            icon: const Icon(
-                              Icons.keyboard_arrow_up_rounded,
-                              color: _kTextMuted,
-                              size: 20,
-                            ),
-                            onPressed: () =>
-                                setState(() => _userCollapsed = true),
+                        IconButton(
+                          tooltip: 'Collapse to pill',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 26,
+                            minHeight: 26,
                           ),
-                        ],
+                          icon: const Icon(
+                            Icons.keyboard_arrow_up_rounded,
+                            color: _kTextMuted,
+                            size: 20,
+                          ),
+                          onPressed: () =>
+                              setState(() => _userCollapsed = true),
+                        ),
+                        IconButton(
+                          tooltip: 'Dismiss',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 26,
+                            minHeight: 26,
+                          ),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: _kTextMuted,
+                            size: 17,
+                          ),
+                          onPressed: _dismiss,
+                        ),
                       ],
                     ),
             ),

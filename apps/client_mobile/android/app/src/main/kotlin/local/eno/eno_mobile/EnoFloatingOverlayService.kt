@@ -58,6 +58,26 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         @Volatile
         private var activeInstance: EnoFloatingOverlayService? = null
 
+        @Volatile
+        private var suppressedByActivity: Boolean = false
+
+        @Volatile
+        private var sharedStatusText: String = "eno."
+
+        @Volatile
+        private var sharedReplyText: String = ""
+
+        fun setSuppressed(suppressed: Boolean) {
+            suppressedByActivity = suppressed
+            activeInstance?.applySuppression(suppressed)
+        }
+
+        fun updateSharedContent(status: String, reply: String) {
+            sharedStatusText = status
+            sharedReplyText = reply
+            activeInstance?.applySharedContent(status, reply)
+        }
+
         fun updateSharedPose(pose: String, bubble: String) {
             activeInstance?.applyPoseFromApp(pose, bubble)
         }
@@ -68,12 +88,28 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     private var rootView: LinearLayout? = null
     private var bearView: EnoLivingBearView? = null
     private var statusView: TextView? = null
+    private var replyView: TextView? = null
     private var actionsRow: LinearLayout? = null
     private var bubbleView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private var lastShakeMs = 0L
     private var userDraggedHorizontally = false
+
+    private fun applySuppression(suppressed: Boolean) {
+        rootView?.post {
+            rootView?.visibility = if (suppressed) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun applySharedContent(status: String, reply: String) {
+        rootView?.post {
+            statusView?.text = status.ifBlank { "eno." }
+            replyView?.text = reply
+            replyView?.visibility =
+                if (expanded && reply.isNotBlank()) View.VISIBLE else View.GONE
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -205,7 +241,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         topRow.addView(cutoutSpacer)
 
         val status = TextView(this).apply {
-            text = "eno."
+            text = sharedStatusText.ifBlank { "eno." }
             textSize = 13f
             setTextColor(Color.WHITE)
             setPadding(dp(4), 0, dp(2), 0)
@@ -213,6 +249,18 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         statusView = status
         topRow.addView(status)
         container.addView(topRow)
+
+        val reply = TextView(this).apply {
+            text = sharedReplyText
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#ECEFEF"))
+            visibility = View.GONE
+            maxLines = 4
+            setPadding(dp(4), dp(8), dp(4), dp(2))
+            maxWidth = dp(290)
+        }
+        replyView = reply
+        container.addView(reply)
 
         val bubble = TextView(this).apply {
             textSize = 12f
@@ -340,6 +388,9 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         }
 
         rootView = container
+        if (suppressedByActivity) {
+            container.visibility = View.GONE
+        }
         try {
             windowManager.addView(container, lp)
             // Smooth spring emergence from the camera cutout
@@ -378,6 +429,10 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         if (expanded) return
         expanded = true
         actionsRow?.visibility = View.VISIBLE
+        if (sharedReplyText.isNotBlank()) {
+            replyView?.text = sharedReplyText
+            replyView?.visibility = View.VISIBLE
+        }
         animateBearSize(44)
         rootView?.animate()?.scaleX(1.02f)?.scaleY(1.02f)?.setDuration(140L)?.withEndAction {
             rootView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(120L)?.start()
@@ -388,6 +443,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         if (!expanded) return
         expanded = false
         actionsRow?.visibility = View.GONE
+        replyView?.visibility = View.GONE
         animateBearSize(26)
     }
 
