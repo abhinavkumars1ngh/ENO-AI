@@ -634,14 +634,18 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final toolContext = photo == null
         ? await _gatherAndroidToolContext(trimmed)
         : null;
-    final mascotContext = _mascot.buildAssistantContext();
+    final mascotContext = _activeMode == InferenceMode.inPhone
+        ? null
+        : _mascot.buildAssistantContext();
     final combinedContext = [
       if (toolContext != null) '[Live Android context]\n$toolContext',
       ?mascotContext,
     ].join('\n\n');
     final promptForModel = combinedContext.isEmpty
         ? trimmed
-        : '$trimmed\n\n$combinedContext';
+        : (_activeMode == InferenceMode.inPhone
+              ? 'Use this live data from the phone to answer the user directly:\n$toolContext\n\nUser: $trimmed'
+              : '$trimmed\n\n$combinedContext');
 
     String answer;
     var failed = false;
