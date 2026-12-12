@@ -1,5 +1,6 @@
 package local.eno.eno_mobile
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -20,23 +22,31 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.ImageView
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * User-enabled native Android floating companion bear (TYPE_APPLICATION_OVERLAY).
+ * Non-blocking native Android Dynamic Island floating companion
+ * (`TYPE_APPLICATION_OVERLAY`).
  *
- * - Draggable across the screen and snaps cleanly to the nearest left/right edge.
- * - Keeps overlay bounds limited strictly to the visible bear/action pill so it
- *   never blocks interaction with underlying apps.
- * - Reacts visually to local shake/tilt while visible; stops sensors immediately
- *   when hidden or destroyed.
- * - Never starts background microphone or camera capture; Talk/Photo launch
- *   the foreground [EnoAssistActivity] when tapped by the user.
+ * Key guarantees:
+ * - Never creates a full-screen touch-blocking window (`WRAP_CONTENT` with
+ *   `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_WATCH_OUTSIDE_TOUCH`),
+ *   so users can scroll Instagram, browse Chrome, type in WhatsApp, and use
+ *   navigation gestures completely normally while ENO lives at the top cutout.
+ * - Anchors dynamically around the device's actual DisplayCutout / status bar.
+ * - Preserves one continuous [EnoLivingBearView] instance smoothly scaling
+ *   between compact pill (26 dp) and expanded island (46 dp) without resetting.
+ * - Tapping outside while expanded collapses back to the compact pill without
+ *   intercepting the underlying app's interaction.
+ * - Never runs secret background mic/camera capture; provides a clear
+ *   persistent notification with an immediate Stop/Hide action.
  */
 class EnoFloatingOverlayService : Service(), SensorEventListener {
 
@@ -57,11 +67,13 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var rootView: LinearLayout? = null
     private var bearView: EnoLivingBearView? = null
+    private var statusView: TextView? = null
     private var actionsRow: LinearLayout? = null
     private var bubbleView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private var lastShakeMs = 0L
+    private var userDraggedHorizontally = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,20 +91,25 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         }
         startForeground(NOTIF_ID, buildNotification())
         if (rootView == null) {
-            attachOverlayView()
+            attachDynamicIslandOverlay()
             registerLightweightMotion()
         }
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        repositionAroundCutout()
     }
 
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "ENO Floating Companion",
+                "ENO Dynamic Island",
                 NotificationManager.IMPORTANCE_LOW,
             )
-            ch.description = "Shows the user-enabled floating ENO bear"
+            ch.description = "Keeps ENO's compact top Dynamic Island available while you use other apps"
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(ch)
         }
@@ -111,8 +128,8 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("ENO floating bear is active")
-            .setContentText("Tap to hide anytime.")
+            .setContentTitle("ENO Dynamic Island is active")
+            .setContentText("Tap here to hide ENO anytime.")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(stopPending)
             .setOngoing(true)
@@ -121,65 +138,120 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun attachOverlayView() {
+    /** Computes a safe top Y offset anchored neatly around the device's cutout. */
+    private fun computeCutoutTopY(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val insets = windowManager.currentWindowMetrics.windowInsets
+                val cutout = insets.displayCutout
+                if (cutout != null && cutout.safeInsetTop > 0) {
+                    val top = (cutout.safeInsetTop - dp(34)) / 2
+                    return top.coerceIn(dp(4), dp(14))
+                }
+                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
+                if (statusTop > 0) {
+                    return ((statusTop - dp(34)) / 2).coerceIn(dp(4), dp(14))
+                }
+            } catch (_: Throwable) {}
+        }
+        return dp(8)
+    }
+
+    private fun repositionAroundCutout() {
+        val lp = params ?: return
+        val container = rootView ?: return
+        if (!userDraggedHorizontally) {
+            lp.x = 0
+        }
+        lp.y = computeCutoutTopY()
+        try {
+            windowManager.updateViewLayout(container, lp)
+        } catch (_: Throwable) {}
+    }
+
+    private fun attachDynamicIslandOverlay() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F50A0A0A"))
-                cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+                setColor(Color.parseColor("#F70A0A0A"))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.parseColor("#2AFFFFFF"))
             }
             elevation = dp(8).toFloat()
+            scaleX = 0.72f
+            scaleY = 0.72f
+            alpha = 0f
         }
 
-        val bubble = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#E8D59E"))
-            visibility = View.GONE
-            setPadding(dp(6), dp(2), dp(6), dp(4))
-        }
-        bubbleView = bubble
-        container.addView(bubble)
-
-        val mainRow = LinearLayout(this).apply {
+        // Top compact Dynamic Island pill row (Living Bear | cutout space | status)
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         val bear = EnoLivingBearView(this).apply {
             setPose("waving", EnoLivingBearView.Accent.WAKING)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
             contentDescription = "ENO living bear companion"
         }
         bearView = bear
-        mainRow.addView(bear)
+        topRow.addView(bear)
 
+        val cutoutSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(1))
+        }
+        topRow.addView(cutoutSpacer)
+
+        val status = TextView(this).apply {
+            text = "eno."
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), 0, dp(2), 0)
+        }
+        statusView = status
+        topRow.addView(status)
+        container.addView(topRow)
+
+        val bubble = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#E8D59E"))
+            visibility = View.GONE
+            setPadding(dp(4), dp(4), dp(4), dp(2))
+            maxLines = 2
+        }
+        bubbleView = bubble
+        container.addView(bubble)
+
+        // Expanded quick-action strip (hidden when collapsed so pill stays unobtrusive)
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
-            setPadding(dp(6), 0, 0, 0)
+            setPadding(0, dp(8), 0, dp(2))
         }
-        actions.addView(makeActionChip("Talk") {
+        actions.addView(makeActionChip("Talk", primary = true) {
+            collapseIsland()
             launchAssist(null)
-            collapseActions()
         })
         actions.addView(makeActionChip("Photo") {
+            collapseIsland()
             launchAssist("photo")
-            collapseActions()
         })
         actions.addView(makeActionChip("Plan") {
+            collapseIsland()
             launchPlanner()
-            collapseActions()
+        })
+        actions.addView(makeActionChip("App") {
+            collapseIsland()
+            launchMainApp()
         })
         actions.addView(makeActionChip("Hide") {
             stopSelf()
         })
         actionsRow = actions
-        mainRow.addView(actions)
-        container.addView(mainRow)
+        container.addView(actions)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -193,22 +265,49 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(180)
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = computeCutoutTopY()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         params = lp
 
+        // Collapse automatically when user taps outside in another app (never blocks touch!)
+        container.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE && expanded) {
+                collapseIsland()
+                return@setOnTouchListener false
+            }
+            false
+        }
+
+        // Tapping the bear directly gives affectionate petting without hijacking expand
+        bear.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_UP) {
+                val nx = (event.x / bear.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val ny = (event.y / bear.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                bear.triggerPetReaction(nx, ny)
+                true
+            } else {
+                event.action == MotionEvent.ACTION_DOWN
+            }
+        }
+
+        // Tapping or dragging the status pill expands/collapses or moves smoothly
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
-
-        bear.setOnTouchListener { _, event ->
+        status.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initX = lp.x
@@ -221,31 +320,18 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
-                    lp.x = initX + dx
-                    lp.y = initY + dy
-                    try {
-                        windowManager.updateViewLayout(container, lp)
-                    } catch (_: Throwable) {}
+                    if (abs(dx) > dp(8) || abs(dy) > dp(8)) {
+                        moved = true
+                        userDraggedHorizontally = true
+                        lp.x = initX + dx
+                        lp.y = (initY + dy).coerceIn(dp(4), resources.displayMetrics.heightPixels - dp(120))
+                        try { windowManager.updateViewLayout(container, lp) } catch (_: Throwable) {}
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        val nx = (event.x / bear.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val ny = (event.y / bear.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        bear.triggerPetReaction(nx, ny)
-                        toggleActions()
-                    } else {
-                        // Snap cleanly to the nearest left/right screen edge.
-                        val screenW = resources.displayMetrics.widthPixels
-                        lp.x = if (lp.x + container.width / 2 < screenW / 2) {
-                            dp(10)
-                        } else {
-                            (screenW - container.width - dp(10)).coerceAtLeast(dp(10))
-                        }
-                        try {
-                            windowManager.updateViewLayout(container, lp)
-                        } catch (_: Throwable) {}
+                        if (expanded) collapseIsland() else expandIsland()
                     }
                     true
                 }
@@ -256,45 +342,79 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         rootView = container
         try {
             windowManager.addView(container, lp)
+            // Smooth spring emergence from the camera cutout
+            container.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(300L)
+                .setInterpolator(OvershootInterpolator(1.2f))
+                .start()
         } catch (_: Throwable) {
             stopSelf()
         }
     }
 
-    private fun makeActionChip(label: String, onClick: () -> Unit): TextView {
+    private fun animateBearSize(targetDp: Int) {
+        val bear = bearView ?: return
+        val lp = bear.layoutParams ?: return
+        val start = lp.width
+        val end = dp(targetDp)
+        if (start == end) return
+        ValueAnimator.ofInt(start, end).apply {
+            duration = 240L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val v = anim.animatedValue as Int
+                lp.width = v
+                lp.height = v
+                bear.layoutParams = lp
+            }
+            start()
+        }
+    }
+
+    private fun expandIsland() {
+        if (expanded) return
+        expanded = true
+        actionsRow?.visibility = View.VISIBLE
+        animateBearSize(44)
+        rootView?.animate()?.scaleX(1.02f)?.scaleY(1.02f)?.setDuration(140L)?.withEndAction {
+            rootView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(120L)?.start()
+        }?.start()
+    }
+
+    private fun collapseIsland() {
+        if (!expanded) return
+        expanded = false
+        actionsRow?.visibility = View.GONE
+        animateBearSize(26)
+    }
+
+    private fun makeActionChip(label: String, primary: Boolean = false, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
             textSize = 12f
-            setTextColor(Color.parseColor("#FAF6ED"))
+            setTextColor(if (primary) Color.parseColor("#0A0A0A") else Color.WHITE)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#24483C"))
+                setColor(if (primary) Color.parseColor("#E8D59E") else Color.parseColor("#1E2221"))
                 cornerRadius = dp(14).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginEnd = dp(4)
+                marginEnd = dp(5)
             }
             setOnClickListener { onClick() }
         }
     }
 
-    private fun toggleActions() {
-        expanded = !expanded
-        actionsRow?.visibility = if (expanded) View.VISIBLE else View.GONE
-    }
-
-    private fun collapseActions() {
-        expanded = false
-        actionsRow?.visibility = View.GONE
-    }
-
     private fun launchAssist(action: String?) {
         val intent = Intent(this, EnoAssistActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (action != null) putExtra("eno_action", action)
+            if (action != null) putExtra("eno_assist_action", action)
         }
         startActivity(intent)
     }
@@ -303,6 +423,13 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra("eno_open_tab", "planner")
+        }
+        startActivity(intent)
+    }
+
+    private fun launchMainApp() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startActivity(intent)
     }
@@ -321,10 +448,8 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         val delta = abs(mag - 9.81f)
         val now = System.currentTimeMillis()
 
-        // Gentle tilt visual lean on the living bear
         bearView?.setMotionTilt((-x * 2.4f).coerceIn(-18f, 18f))
 
-        // Deliberate shake reaction with cooldown
         if (delta > 11.5f && now - lastShakeMs > 2500L) {
             lastShakeMs = now
             bearView?.post {
@@ -344,6 +469,12 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     private fun applyPoseFromApp(pose: String, bubble: String) {
         bearView?.post {
             bearView?.setPose(pose)
+            statusView?.text = when (pose) {
+                "listening" -> "Listening"
+                "thinking" -> "Thinking"
+                "celebrating" -> "Done ✓"
+                else -> "eno."
+            }
             if (bubble.isNotEmpty()) {
                 bubbleView?.text = bubble
                 bubbleView?.visibility = View.VISIBLE

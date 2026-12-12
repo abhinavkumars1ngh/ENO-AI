@@ -12,6 +12,7 @@ import 'camera_sheet.dart';
 import 'cloud.dart';
 import 'eno_voice.dart';
 import 'inference_provider.dart';
+import 'interaction_state.dart';
 import 'local_shortcut.dart';
 import 'mascot/mascot_engine.dart';
 import 'mascot/mascot_types.dart';
@@ -109,9 +110,14 @@ class _AssistOverlayState extends State<AssistOverlay>
   final _input = TextEditingController();
   final _speech = SpeechToText();
   final _tts = FlutterTts();
+  final _interaction = InteractionStateMachine();
   Timer? _submitTimer;
   Timer? _doneTimer;
   bool _retriedEmptyListen = false;
+  bool _speechReady = false;
+  int _activeSpeechToken = 0;
+  String? _lastQuestion;
+  String? _friendlyError;
 
   late final AnimationController _islandAppearCtrl;
   bool _dismissing = false;
@@ -279,63 +285,120 @@ class _AssistOverlayState extends State<AssistOverlay>
     _submitTimer?.cancel();
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
-    _submitTimer = Timer(const Duration(milliseconds: 1200), () {
+    // Allow natural breathing pauses between sentences before auto-submitting.
+    _submitTimer = Timer(const Duration(milliseconds: 1600), () {
       if (!mounted || _thinking) return;
-      unawaited(_stopAndAsk(_transcript.trim()));
+      final full = _interaction.stitchedTranscript.isNotEmpty
+          ? _interaction.stitchedTranscript
+          : _transcript.trim();
+      if (full.isNotEmpty) {
+        unawaited(_stopAndAsk(full));
+      }
     });
   }
 
-  Future<void> _startListening() async {
-    if (_thinking || _listening) return;
+  Future<void> _startListening({bool keepPreviousTranscript = false}) async {
+    // Support barge-in: interrupt ongoing speech or processing cleanly.
+    if (_speaking || _thinking) {
+      _interaction.interrupt();
+      unawaited(_stopTts());
+      if (mounted) {
+        setState(() {
+          _thinking = false;
+          _speaking = false;
+        });
+      }
+    }
+    if (_listening) return;
     _submitTimer?.cancel();
     _doneTimer?.cancel();
+    final token = _interaction.beginListening(
+      clearTranscript: !keepPreviousTranscript,
+    );
+    _activeSpeechToken = token;
+    _retriedEmptyListen = false;
     setState(() {
       _showDonePill = false;
       _userCollapsed = false;
+      _friendlyError = null;
     });
     try {
-      final ok = await _speech.initialize(
-        onError: (_) {
-          if (!mounted) return;
-          final captured = _transcript.trim();
-          _mascot.notifyListening(false);
-          setState(() {
-            _listening = false;
-            _soundLevel = 0.0;
-          });
-          if (captured.isNotEmpty) {
-            _scheduleAutoSubmit(captured);
-          } else if (!_retriedEmptyListen) {
-            _retriedEmptyListen = true;
-            unawaited(
-              Future<void>.delayed(const Duration(milliseconds: 350), () {
-                if (mounted && !_thinking && _reply.isEmpty) {
-                  return _startListening();
+      // Cancel any stale Android SpeechRecognizer session to prevent ERROR_RECOGNIZER_BUSY.
+      try {
+        await _speech.cancel();
+      } catch (_) {}
+      final ok = _speechReady
+          ? true
+          : await _speech.initialize(
+              onError: (err) {
+                if (!mounted || _activeSpeechToken != token) return;
+                final captured = _interaction.stitchedTranscript.isNotEmpty
+                    ? _interaction.stitchedTranscript
+                    : _transcript.trim();
+                _mascot.notifyListening(false);
+                setState(() {
+                  _listening = false;
+                  _soundLevel = 0.0;
+                });
+                if (captured.isNotEmpty) {
+                  _scheduleAutoSubmit(captured);
+                } else if (!_retriedEmptyListen) {
+                  _retriedEmptyListen = true;
+                  unawaited(
+                    Future<void>.delayed(
+                      const Duration(milliseconds: 420),
+                      () {
+                        if (mounted &&
+                            !_thinking &&
+                            _reply.isEmpty &&
+                            _activeSpeechToken == token) {
+                          return _startListening(keepPreviousTranscript: true);
+                        }
+                        return Future<void>.value();
+                      },
+                    ),
+                  );
+                } else {
+                  _interaction.fail('Could not hear speech. Tap Ask again or Type.');
+                  setState(
+                    () => _friendlyError =
+                        'I did not catch that. Tap Ask again or Type.',
+                  );
                 }
-                return Future<void>.value();
-              }),
+              },
+              onStatus: (s) {
+                if (!mounted || _activeSpeechToken != token) return;
+                if ((s == 'done' || s == 'notListening') && _listening) {
+                  _mascot.notifyListening(false);
+                  final captured = _interaction.stitchedTranscript.isNotEmpty
+                      ? _interaction.stitchedTranscript
+                      : _transcript.trim();
+                  setState(() {
+                    _listening = false;
+                    _soundLevel = 0.0;
+                  });
+                  if (captured.isNotEmpty && !_thinking) {
+                    _scheduleAutoSubmit(captured);
+                  }
+                }
+              },
             );
-          }
-        },
-        onStatus: (s) {
-          if ((s == 'done' || s == 'notListening') && mounted && _listening) {
-            _mascot.notifyListening(false);
-            setState(() {
-              _listening = false;
-              _soundLevel = 0.0;
-            });
-            if (_transcript.trim().isNotEmpty && !_thinking) {
-              _scheduleAutoSubmit(_transcript.trim());
-            }
-          }
-        },
-      );
-      if (!ok || !mounted) return;
+      if (!ok || !mounted || _activeSpeechToken != token) {
+        _interaction.fail('Microphone access is needed for voice input.');
+        if (mounted) {
+          setState(
+            () => _friendlyError =
+                'Allow microphone permission or tap Type to message ENO.',
+          );
+        }
+        return;
+      }
+      _speechReady = true;
       unawaited(_stopTts());
       _mascot.notifyListening(true);
       setState(() {
         _listening = true;
-        _transcript = '';
+        if (!keepPreviousTranscript) _transcript = '';
         _soundLevel = 0.25;
       });
       await _speech.listen(
@@ -346,32 +409,39 @@ class _AssistOverlayState extends State<AssistOverlay>
           cancelOnError: false,
         ),
         onSoundLevelChange: (level) {
-          if (!mounted || !_listening) return;
-          // Normalize speech_to_text dB (-2..10) to 0.1..1.0 for live waveform.
+          if (!mounted || !_listening || _activeSpeechToken != token) return;
           final norm = ((level + 2.0) / 12.0).clamp(0.12, 1.0);
           setState(() => _soundLevel = norm);
         },
         onResult: (res) {
-          if (!mounted) return;
+          if (!mounted || _activeSpeechToken != token) return;
           _submitTimer?.cancel();
-          final words = res.recognizedWords;
-          if (words.trim().isNotEmpty) {
+          final words = res.recognizedWords.trim();
+          if (words.isNotEmpty) {
             _retriedEmptyListen = true;
-            setState(() => _transcript = words);
+            if (res.finalResult) {
+              _interaction.commitSegment(token, words);
+            } else {
+              _interaction.updatePartialTranscript(token, words);
+            }
+            setState(() => _transcript = _interaction.stitchedTranscript);
           }
-          if (res.finalResult && words.trim().isNotEmpty) {
-            _scheduleAutoSubmit(words);
+          if (res.finalResult && _interaction.stitchedTranscript.isNotEmpty) {
+            _scheduleAutoSubmit(_interaction.stitchedTranscript);
           }
         },
         pauseFor: const Duration(seconds: 5),
         listenFor: const Duration(seconds: 60),
       );
     } catch (_) {
+      _speechReady = false;
       _mascot.notifyListening(false);
+      _interaction.fail('Voice input restarted. Ready when you are.');
       if (mounted) {
         setState(() {
           _listening = false;
           _soundLevel = 0.0;
+          _friendlyError = 'Voice input had a hiccup. Tap Ask again or Type.';
         });
       }
     }
@@ -437,7 +507,14 @@ class _AssistOverlayState extends State<AssistOverlay>
 
   Future<void> _ask(String question, {Uint8List? photo}) async {
     final trimmed = question.trim();
-    if (trimmed.isEmpty || _thinking) return;
+    if (trimmed.isEmpty) return;
+
+    // Barge-in: if user submits a new message while speaking or thinking,
+    // interrupt cleanly rather than ignoring input.
+    if (_speaking || _thinking) {
+      _interaction.interrupt();
+      unawaited(_stopTts());
+    }
 
     if (photo == null && needsCamera(trimmed)) {
       await _openCameraForQuestion(trimmed);
@@ -446,6 +523,17 @@ class _AssistOverlayState extends State<AssistOverlay>
 
     _input.clear();
     _doneTimer?.cancel();
+    _lastQuestion = trimmed;
+    final procToken = _interaction.beginProcessing(
+      onTimeout: () {
+        if (!mounted) return;
+        _mascot.notifyThinking(false);
+        setState(() {
+          _thinking = false;
+          _friendlyError = 'That took too long. Tap Retry to try again.';
+        });
+      },
+    );
     _mascot.notifyListening(false);
     _mascot.notifyThinking(true, detail: photo != null ? 'vision' : 'chat');
     setState(() {
@@ -453,6 +541,7 @@ class _AssistOverlayState extends State<AssistOverlay>
       _showTypeBar = false;
       _showDonePill = false;
       _userCollapsed = false;
+      _friendlyError = null;
       _transcript = trimmed;
     });
 
@@ -539,13 +628,14 @@ class _AssistOverlayState extends State<AssistOverlay>
       answer = 'ENO could not finish that request right now. Please try again.';
     }
 
-    if (!mounted) return;
+    if (!mounted || _interaction.sessionToken != procToken) return;
     _mascot.notifyThinking(false);
 
     final parsed = parseCameraRequest(answer);
     final cleanAnswer = parsed.cleanText;
 
     if (parsed.requested && photo == null) {
+      _interaction.finishToIdle(expectedToken: procToken);
       setState(() {
         _thinking = false;
         if (cleanAnswer.isNotEmpty) _reply = cleanAnswer;
@@ -561,9 +651,15 @@ class _AssistOverlayState extends State<AssistOverlay>
     }
 
     _mascot.applyEmotionalContextFromText(cleanAnswer, isError: failed);
+    if (failed) {
+      _interaction.fail(cleanAnswer);
+    } else {
+      _interaction.beginResponding(procToken);
+    }
     setState(() {
       _thinking = false;
       _reply = cleanAnswer;
+      _friendlyError = failed ? cleanAnswer : null;
     });
 
     if (_speakReplies &&
@@ -571,6 +667,20 @@ class _AssistOverlayState extends State<AssistOverlay>
         cleanAnswer.isNotEmpty) {
       await _speak(cleanAnswer);
     }
+    _interaction.finishToIdle(expectedToken: procToken);
+  }
+
+  /// Hands off the live island to Android's non-blocking top Dynamic Island
+  /// overlay (`TYPE_APPLICATION_OVERLAY`) so the user can browse Instagram,
+  /// Chrome, WhatsApp, etc. normally while ENO remains accessible at the top.
+  Future<void> _pinToFloatingOverlay() async {
+    final hasPerm = await _mascot.hasAndroidOverlayPermission();
+    if (!hasPerm) {
+      await _mascot.requestAndroidOverlayPermission();
+      return;
+    }
+    await _mascot.setAndroidFloatingOverlayEnabled(true);
+    await _dismiss();
   }
 
   Future<void> _speak(String text, {bool waitForCompletion = false}) async {
@@ -638,6 +748,7 @@ class _AssistOverlayState extends State<AssistOverlay>
   void dispose() {
     _submitTimer?.cancel();
     _doneTimer?.cancel();
+    _interaction.dispose();
     _islandAppearCtrl.dispose();
     _mascot.notifyListening(false);
     _mascot.notifyThinking(false);
@@ -891,6 +1002,21 @@ class _AssistOverlayState extends State<AssistOverlay>
                         if (hasReply) ...[
                           const SizedBox(width: 4),
                           IconButton(
+                            tooltip: 'Float while using phone',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            icon: const Icon(
+                              Icons.picture_in_picture_alt_rounded,
+                              color: _kWaveGold,
+                              size: 17,
+                            ),
+                            onPressed: _pinToFloatingOverlay,
+                          ),
+                          IconButton(
                             tooltip: 'Collapse to pill',
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
@@ -978,6 +1104,29 @@ class _AssistOverlayState extends State<AssistOverlay>
                 ],
               ),
             ),
+          ),
+        ],
+
+        // Friendly error recovery strip with one-tap Retry
+        if (!isListening && _friendlyError != null) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _friendlyError!,
+                  style: const TextStyle(color: Color(0xFFF3B3A6), fontSize: 13),
+                ),
+              ),
+              if (_lastQuestion != null)
+                TextButton(
+                  onPressed: () => _ask(_lastQuestion!),
+                  child: const Text(
+                    'Retry',
+                    style: TextStyle(color: _kWaveGold, fontSize: 13),
+                  ),
+                ),
+            ],
           ),
         ],
 

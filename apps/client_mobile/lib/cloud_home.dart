@@ -89,6 +89,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
   bool ready = false, listening = false, speaking = false, preparing = false;
   int epoch = 0, turnId = 0;
   CloudTurn? turn;
+  Timer? _sendWatchdog;
 
   bool get isLocal => activeMode == InferenceMode.local;
 
@@ -591,6 +592,10 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   Future<void> _send({String? question, CameraDecision? decision}) async {
     final draft = question ?? input.text.trim();
+    // Allow barge-in when speaking: stop TTS immediately so user can send a new message.
+    if (speaking && turn == null && !listening && !local.isBusy) {
+      _stop();
+    }
     final visual = decision == null && needsCamera(draft);
     final agenda = decision == null && _localAgenda(draft);
     final localHealth = decision == null && !visual && _localFitness(draft);
@@ -855,6 +860,16 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       status = 'Turn $id · Thinking';
     });
     _bottom();
+    _sendWatchdog?.cancel();
+    _sendWatchdog = Timer(const Duration(seconds: 45), () {
+      if (!mounted || turn != work) return;
+      work.cancel();
+      MascotEngine.instance.notifyThinking(false);
+      setState(() {
+        turn = null;
+        status = 'Reply timed out. Your draft is ready to retry.';
+      });
+    });
     try {
       final personaId = persona.toLowerCase().replaceAll(' ', '_');
       final prompts = await Future.wait([
@@ -945,6 +960,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         );
       }
     } finally {
+      _sendWatchdog?.cancel();
+      _sendWatchdog = null;
       MascotEngine.instance.notifyThinking(false);
       if (mounted && turn == work) setState(() => turn = null);
     }
@@ -1130,6 +1147,8 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   void _stop() {
     epoch++;
+    _sendWatchdog?.cancel();
+    _sendWatchdog = null;
     turn?.cancel();
     turn = null;
     if (listening || preparing) unawaited(_cancelMic());
@@ -1589,14 +1608,22 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                         child: TextField(
                           controller: input,
                           enabled:
-                              !busy &&
+                              ready &&
+                              !listening &&
+                              !preparing &&
+                              turn == null &&
+                              !local.isBusy &&
                               (isLocal
                                   ? (local.isPaired ||
                                         defaultTargetPlatform ==
-                                            TargetPlatform.iOS)
+                                            TargetPlatform.iOS ||
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.android)
                                   : (keyValue.isNotEmpty ||
                                         defaultTargetPlatform ==
-                                            TargetPlatform.iOS)),
+                                            TargetPlatform.iOS ||
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.android)),
                           maxLength: 2000,
                           minLines: 1,
                           maxLines: 3,
@@ -1631,8 +1658,14 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                                 ? 'Send privately to Mac'
                                 : 'Send to ${provider.label}',
                             onPressed:
-                                busy ||
+                                (!ready ||
+                                        listening ||
+                                        preparing ||
+                                        turn != null ||
+                                        local.isBusy) ||
                                     (!localIntent &&
+                                        defaultTargetPlatform !=
+                                            TargetPlatform.android &&
                                         (isLocal
                                             ? !local.isPaired
                                             : keyValue.isEmpty))
