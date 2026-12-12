@@ -194,7 +194,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final focusable = !compact && _showTypeBar;
     final widthDp = compact ? 232.0 : 376.0;
     final extraH = (_showTypeBar ? 58.0 : 0.0) + (_showFitness ? 86.0 : 0.0);
-    final heightDp = compact ? 48.0 : (286.0 + extraH);
+    final heightDp = compact ? 48.0 : (352.0 + extraH);
     unawaited(
       _assistChannel
           .invokeMethod<void>('setWindowBounds', {
@@ -361,11 +361,14 @@ class _AssistOverlayState extends State<AssistOverlay> {
     await _configureVoice(next);
   }
 
-  void _scheduleAutoSubmit(int token) {
+  void _scheduleAutoSubmit(
+    int token, {
+    Duration delay = const Duration(milliseconds: 2200),
+  }) {
     _submitTimer?.cancel();
     final full = _interaction.stitchedTranscript.trim();
     if (full.isEmpty) return;
-    _submitTimer = Timer(const Duration(milliseconds: 1500), () {
+    _submitTimer = Timer(delay, () {
       if (!mounted || _activeSpeechToken != token || _thinking) return;
       final latest = _interaction.stitchedTranscript.trim();
       if (latest.isNotEmpty) {
@@ -448,7 +451,11 @@ class _AssistOverlayState extends State<AssistOverlay> {
                   _soundLevel.value = 0.15;
                   final captured = _interaction.stitchedTranscript.trim();
                   if (captured.isNotEmpty) {
-                    _scheduleAutoSubmit(curToken);
+                    // Brief grace period so any trailing finalResult words arrive first.
+                    _scheduleAutoSubmit(
+                      curToken,
+                      delay: const Duration(milliseconds: 700),
+                    );
                   } else {
                     _interaction.finishToIdle(expectedToken: curToken);
                   }
@@ -500,7 +507,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
             _scheduleAutoSubmit(token);
           }
         },
-        pauseFor: const Duration(seconds: 5),
+        pauseFor: const Duration(seconds: 6),
         listenFor: const Duration(seconds: 60),
       );
     } catch (_) {
@@ -983,6 +990,28 @@ class _AssistOverlayState extends State<AssistOverlay> {
   }
 
   /// Expanded Island: opened strictly on explicit user action.
+  TextSpan _richInline(String text, TextStyle base) {
+    final spans = <TextSpan>[];
+    final re = RegExp(r'\*\*(.+?)\*\*');
+    var cursor = 0;
+    for (final m in re.allMatches(text)) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, m.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: m[1],
+          style: base.copyWith(fontWeight: FontWeight.w800),
+        ),
+      );
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+    return TextSpan(style: base, children: spans);
+  }
+
   Widget _buildExpandedIsland(
     Widget livingBear,
     String leadLine,
@@ -1110,23 +1139,27 @@ class _AssistOverlayState extends State<AssistOverlay> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SelectableText(
-                    leadLine,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
+                  SelectableText.rich(
+                    _richInline(
+                      leadLine,
+                      const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.3,
+                      ),
                     ),
                   ),
                   if (bodyLine.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    SelectableText(
-                      bodyLine,
-                      style: const TextStyle(
-                        color: _kTextMuted,
-                        fontSize: 14,
-                        height: 1.35,
+                    SelectableText.rich(
+                      _richInline(
+                        bodyLine,
+                        const TextStyle(
+                          color: _kTextMuted,
+                          fontSize: 13.5,
+                          height: 1.35,
+                        ),
                       ),
                     ),
                   ],
@@ -1207,7 +1240,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
         const SizedBox(height: 10),
         Wrap(
-          spacing: 8,
+          spacing: 6,
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [

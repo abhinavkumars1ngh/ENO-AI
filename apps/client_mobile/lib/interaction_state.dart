@@ -69,9 +69,30 @@ class InteractionStateMachine extends ChangeNotifier {
   }
 
   /// Updates the live partial transcript for [token]. Ignores stale tokens.
+  /// Preserves earlier words if Android's SpeechRecognizer resets its partial buffer mid-utterance.
   void updatePartialTranscript(int token, String partial) {
     if (token != _sessionToken || _phase != InteractionPhase.listening) return;
-    _activePartial = partial.trim();
+    final clean = partial.trim();
+    if (clean.isEmpty) return;
+    if (_activePartial.isNotEmpty) {
+      final prevLower = _activePartial.toLowerCase();
+      final nextLower = clean.toLowerCase();
+      final prevWords = prevLower.split(RegExp(r'\s+'));
+      final nextWords = nextLower.split(RegExp(r'\s+'));
+      // If Android restarted recognition mid-sentence with a brand-new shorter
+      // phrase that does not overlap the start of the previous partial, commit
+      // the previous partial so those earlier words are never eaten.
+      if (prevWords.length >= 3 &&
+          nextWords.length < prevWords.length &&
+          !prevLower.startsWith(nextLower) &&
+          !nextLower.startsWith(prevWords.first)) {
+        if (_committedSegments.isEmpty ||
+            _committedSegments.last != _activePartial) {
+          _committedSegments.add(_activePartial);
+        }
+      }
+    }
+    _activePartial = clean;
     notifyListeners();
   }
 

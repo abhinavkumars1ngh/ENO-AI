@@ -120,7 +120,7 @@ class EnoAssistActivity : FlutterActivity() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val targetW = dp(widthDp).coerceIn(dp(180f), screenW)
-        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.58f).toInt())
+        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.68f).toInt())
 
         // Strict idempotency: skip WindowManager relayout when bounds are unchanged.
         if (targetW == lastBoundsW &&
