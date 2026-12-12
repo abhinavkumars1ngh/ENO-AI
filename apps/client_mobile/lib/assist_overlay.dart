@@ -110,6 +110,8 @@ class _AssistOverlayState extends State<AssistOverlay> {
 
   Timer? _submitTimer;
   bool _speechReady = false;
+  bool _forceOfflineSpeech = false;
+  bool _retriedOfflineThisTurn = false;
   int _activeSpeechToken = 0;
   bool _dismissing = false;
 
@@ -372,7 +374,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
     });
   }
 
-  Future<void> _startListening() async {
+  Future<void> _startListening({bool forceOnDevice = false}) async {
     // Idempotent guard: Listening -> Listening is a no-op.
     if (_listening) return;
 
@@ -383,6 +385,13 @@ class _AssistOverlayState extends State<AssistOverlay> {
     }
 
     _submitTimer?.cancel();
+    if (!forceOnDevice) {
+      _retriedOfflineThisTurn = false;
+    }
+    final useOnDevice =
+        forceOnDevice ||
+        _forceOfflineSpeech ||
+        _activeMode == InferenceMode.inPhone;
     final token = _interaction.beginListening(clearTranscript: true);
     _activeSpeechToken = token;
     _soundLevel.value = 0.25;
@@ -400,29 +409,48 @@ class _AssistOverlayState extends State<AssistOverlay> {
       final ok = _speechReady
           ? true
           : await _speech.initialize(
-              onError: (_) {
-                if (!mounted || _activeSpeechToken != token) return;
+              onError: (err) {
+                final curToken = _activeSpeechToken;
+                if (!mounted || !_listening) return;
                 _mascot.notifyListening(false);
                 _soundLevel.value = 0.15;
                 final captured = _interaction.stitchedTranscript.trim();
                 if (captured.isNotEmpty) {
-                  _interaction.finishToIdle(expectedToken: token);
+                  _interaction.finishToIdle(expectedToken: curToken);
                   unawaited(_ask(captured));
-                } else {
-                  // Settle cleanly to idle — NEVER loop/retry endlessly.
-                  _interaction.finishToIdle(expectedToken: token);
+                  return;
+                }
+                final msg = err.errorMsg.toLowerCase();
+                final isNetErr = msg.contains('network');
+                if (isNetErr && !_retriedOfflineThisTurn) {
+                  _retriedOfflineThisTurn = true;
+                  _forceOfflineSpeech = true;
+                  _interaction.finishToIdle(expectedToken: curToken);
+                  unawaited(_startListening(forceOnDevice: true));
+                  return;
+                }
+                _interaction.finishToIdle(expectedToken: curToken);
+                if (isNetErr || _activeMode == InferenceMode.inPhone) {
+                  setState(() {
+                    _presentation = SurfacePresentation.expanded;
+                    _showTypeBar = true;
+                    _friendlyError =
+                        'Offline voice unavailable — type below (InPhone works offline).';
+                  });
+                  _pushDeterministicWindowBounds();
                 }
               },
               onStatus: (s) {
-                if (!mounted || _activeSpeechToken != token) return;
+                final curToken = _activeSpeechToken;
+                if (!mounted) return;
                 if ((s == 'done' || s == 'notListening') && _listening) {
                   _mascot.notifyListening(false);
                   _soundLevel.value = 0.15;
                   final captured = _interaction.stitchedTranscript.trim();
                   if (captured.isNotEmpty) {
-                    _scheduleAutoSubmit(token);
+                    _scheduleAutoSubmit(curToken);
                   } else {
-                    _interaction.finishToIdle(expectedToken: token);
+                    _interaction.finishToIdle(expectedToken: curToken);
                   }
                 }
               },
@@ -443,11 +471,12 @@ class _AssistOverlayState extends State<AssistOverlay> {
       _mascot.notifyListening(true);
 
       await _speech.listen(
-        localeId: _voicePreset.locale.replaceAll('-', '_'),
+        localeId: useOnDevice ? null : _voicePreset.locale.replaceAll('-', '_'),
         listenOptions: SpeechListenOptions(
           listenMode: ListenMode.dictation,
           partialResults: true,
           cancelOnError: false,
+          onDevice: useOnDevice,
         ),
         onSoundLevelChange: (level) {
           if (_activeSpeechToken != token || !_listening) return;
