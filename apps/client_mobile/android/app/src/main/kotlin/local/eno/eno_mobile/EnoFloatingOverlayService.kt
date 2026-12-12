@@ -17,6 +17,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
@@ -90,6 +92,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var sensorManager: SensorManager
+    private var sensorThread: HandlerThread? = null
     private var rootView: LinearLayout? = null
     private var bearView: EnoLivingBearView? = null
     private var statusView: TextView? = null
@@ -126,11 +129,19 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 8+ requires startForeground() immediately on startForegroundService()
+        // even when stopping right away, preventing ForegroundServiceDidNotStartInTime ANR.
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed", t)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, buildNotification())
         if (rootView == null) {
             attachDynamicIslandOverlay()
             registerLightweightMotion()
@@ -507,7 +518,14 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     private fun registerLightweightMotion() {
         val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-        sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI)
+        val thread = HandlerThread("eno_overlay_sensor").apply { start() }
+        sensorThread = thread
+        sensorManager.registerListener(
+            this,
+            accel,
+            SensorManager.SENSOR_DELAY_NORMAL,
+            Handler(thread.looper),
+        )
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -563,6 +581,10 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         try {
             sensorManager.unregisterListener(this)
         } catch (_: Throwable) {}
+        try {
+            sensorThread?.quitSafely()
+        } catch (_: Throwable) {}
+        sensorThread = null
         rootView?.let {
             try {
                 windowManager.removeView(it)

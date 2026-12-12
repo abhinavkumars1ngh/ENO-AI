@@ -17,33 +17,51 @@ import androidx.work.WorkerParameters
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object EnoWidgetUpdater {
     private const val WORK_NAME = "eno_widget_periodic_refresh"
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var lastRefreshMs: Long = 0L
 
     fun schedulePeriodicRefresh(context: Context) {
-        try {
-            val mins = EnoWidgetState.prefs(context).getInt("update_interval_minutes", 30).coerceIn(15, 240).toLong()
-            val req = PeriodicWorkRequestBuilder<EnoWidgetRefreshWorker>(mins, TimeUnit.MINUTES).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                req,
-            )
-        } catch (_: Throwable) {}
+        val appCtx = context.applicationContext
+        bgExecutor.execute {
+            try {
+                val mins = EnoWidgetState.prefs(appCtx)
+                    .getInt("update_interval_minutes", 30)
+                    .coerceIn(15, 240)
+                    .toLong()
+                val req = PeriodicWorkRequestBuilder<EnoWidgetRefreshWorker>(mins, TimeUnit.MINUTES).build()
+                WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
+                    WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    req,
+                )
+            } catch (_: Throwable) {}
+        }
     }
 
-    fun refreshAllWidgets(context: Context) {
-        val mgr = AppWidgetManager.getInstance(context)
-        val miniIds = mgr.getAppWidgetIds(ComponentName(context, EnoMiniWidgetProvider::class.java))
-        if (miniIds.isNotEmpty()) EnoMiniWidgetProvider.updateWidgets(context, mgr, miniIds)
+    fun refreshAllWidgets(context: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRefreshMs < 3000L) return
+        lastRefreshMs = now
+        val appCtx = context.applicationContext
+        bgExecutor.execute {
+            try {
+                val mgr = AppWidgetManager.getInstance(appCtx)
+                val miniIds = mgr.getAppWidgetIds(ComponentName(appCtx, EnoMiniWidgetProvider::class.java))
+                if (miniIds.isNotEmpty()) EnoMiniWidgetProvider.updateWidgets(appCtx, mgr, miniIds)
 
-        val compIds = mgr.getAppWidgetIds(ComponentName(context, EnoCompanionWidgetProvider::class.java))
-        if (compIds.isNotEmpty()) EnoCompanionWidgetProvider.updateWidgets(context, mgr, compIds)
+                val compIds = mgr.getAppWidgetIds(ComponentName(appCtx, EnoCompanionWidgetProvider::class.java))
+                if (compIds.isNotEmpty()) EnoCompanionWidgetProvider.updateWidgets(appCtx, mgr, compIds)
 
-        val wellIds = mgr.getAppWidgetIds(ComponentName(context, EnoWellbeingWidgetProvider::class.java))
-        if (wellIds.isNotEmpty()) EnoWellbeingWidgetProvider.updateWidgets(context, mgr, wellIds)
+                val wellIds = mgr.getAppWidgetIds(ComponentName(appCtx, EnoWellbeingWidgetProvider::class.java))
+                if (wellIds.isNotEmpty()) EnoWellbeingWidgetProvider.updateWidgets(appCtx, mgr, wellIds)
+            } catch (_: Throwable) {}
+        }
     }
 
     internal fun assistPendingIntent(context: Context, requestCode: Int, actionExtra: String): PendingIntent {

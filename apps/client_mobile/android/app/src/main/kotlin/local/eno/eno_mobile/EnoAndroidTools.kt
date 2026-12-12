@@ -228,23 +228,32 @@ class EnoAndroidTools(private val activity: Activity) {
                         val start = (call.argument<Number>("startMillis"))?.toLong()
                         safeSuccess(result, calendarManager.openEventInNativeApp(eid, start))
                     }
-                    "getWidgetPreferences" -> safeSuccess(result, EnoWidgetState.getPreferences(activity))
+                    "getWidgetPreferences" -> {
+                        scope.launch {
+                            val prefs = withContext(Dispatchers.IO) { EnoWidgetState.getPreferences(activity) }
+                            safeSuccess(result, prefs)
+                        }
+                    }
                     "saveWidgetPreferences" -> {
                         @Suppress("UNCHECKED_CAST")
                         val map = (call.arguments as? Map<String, Any?>) ?: emptyMap()
-                        EnoWidgetState.savePreferences(activity, map)
-                        EnoWidgetUpdater.schedulePeriodicRefresh(activity)
-                        EnoWidgetUpdater.refreshAllWidgets(activity)
-                        safeSuccess(result, true)
+                        scope.launch {
+                            withContext(Dispatchers.IO) { EnoWidgetState.savePreferences(activity, map) }
+                            EnoWidgetUpdater.schedulePeriodicRefresh(activity)
+                            EnoWidgetUpdater.refreshAllWidgets(activity, force = true)
+                            safeSuccess(result, true)
+                        }
                     }
                     "refreshWidgets" -> {
-                        EnoWidgetUpdater.refreshAllWidgets(activity)
+                        EnoWidgetUpdater.refreshAllWidgets(activity, force = true)
                         safeSuccess(result, true)
                     }
                     "clearHealthCache" -> {
-                        EnoWidgetState.clearHealthSnapshot(activity)
-                        EnoWidgetUpdater.refreshAllWidgets(activity)
-                        safeSuccess(result, true)
+                        scope.launch {
+                            withContext(Dispatchers.IO) { EnoWidgetState.clearHealthSnapshot(activity) }
+                            EnoWidgetUpdater.refreshAllWidgets(activity, force = true)
+                            safeSuccess(result, true)
+                        }
                     }
                     "readCalendar" -> handleReadCalendar(result)
                     "getCalendarEvents" -> handleGetCalendarEvents(result)

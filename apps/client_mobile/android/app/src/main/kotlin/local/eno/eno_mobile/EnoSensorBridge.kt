@@ -9,6 +9,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Surface
@@ -20,18 +23,22 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * Native Android sensor fusion stream and mascot platform bridge.
  *
- * Streams local-only accelerometer, gyroscope, gravity, ambient light, and
- * proximity samples with monotonic timestamps and adaptive throttling.
- * Never transmits raw sensor streams off-device.
+ * Runs all SensorManager callbacks on a dedicated background [HandlerThread]
+ * so sensor delivery NEVER blocks Android's Main UI Thread or causes ANRs.
  */
 class EnoSensorBridge(private val activity: Activity) :
     EventChannel.StreamHandler, SensorEventListener {
 
     private val sensorManager =
         activity.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
     private var eventSink: EventChannel.EventSink? = null
-    private var intervalMs: Long = 40L
+    private var intervalMs: Long = 50L
     private var lastEmitMs: Long = 0L
+    private var cachedOrientationDegrees: Int = 0
+    private var lastOrientationCheckMs: Long = 0L
 
     private var ax = 0f
     private var ay = 9.81f
@@ -94,11 +101,11 @@ class EnoSensorBridge(private val activity: Activity) :
                     "syncMascotState" -> {
                         val pose = call.argument<String>("pose") ?: "neutral"
                         val bubble = call.argument<String>("bubble") ?: ""
+                        EnoFloatingOverlayService.updateSharedPose(pose, bubble)
                         if (bubble.isNotEmpty()) {
                             EnoWidgetState.markCompletedAction(activity)
+                            EnoWidgetUpdater.refreshAllWidgets(activity)
                         }
-                        EnoFloatingOverlayService.updateSharedPose(pose, bubble)
-                        EnoWidgetUpdater.refreshAllWidgets(activity)
                         result.success(null)
                     }
                     "isReduceMotionEnabled" -> {
@@ -138,7 +145,12 @@ class EnoSensorBridge(private val activity: Activity) :
 
     private fun registerSensors() {
         unregisterSensors()
-        val delayUs = (intervalMs * 1000L).toInt()
+        val thread = HandlerThread("eno_sensor_thread").apply { start() }
+        val handler = Handler(thread.looper)
+        sensorThread = thread
+        sensorHandler = handler
+
+        val delayUs = (intervalMs * 1000L).toInt().coerceAtLeast(40_000)
         val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         val gravity = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -148,17 +160,22 @@ class EnoSensorBridge(private val activity: Activity) :
         hasAccel = accel != null
         hasGyro = gyro != null
 
-        accel?.let { sensorManager.registerListener(this, it, delayUs) }
-        gyro?.let { sensorManager.registerListener(this, it, delayUs) }
-        gravity?.let { sensorManager.registerListener(this, it, delayUs) }
-        light?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        prox?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        accel?.let { sensorManager.registerListener(this, it, delayUs, handler) }
+        gyro?.let { sensorManager.registerListener(this, it, delayUs, handler) }
+        gravity?.let { sensorManager.registerListener(this, it, delayUs, handler) }
+        light?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, handler) }
+        prox?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, handler) }
     }
 
     private fun unregisterSensors() {
         try {
             sensorManager.unregisterListener(this)
         } catch (_: Throwable) {}
+        try {
+            sensorThread?.quitSafely()
+        } catch (_: Throwable) {}
+        sensorThread = null
+        sensorHandler = null
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -191,6 +208,11 @@ class EnoSensorBridge(private val activity: Activity) :
         if (nowMs - lastEmitMs < intervalMs) return
         lastEmitMs = nowMs
 
+        if (nowMs - lastOrientationCheckMs >= 1000L) {
+            lastOrientationCheckMs = nowMs
+            cachedOrientationDegrees = currentOrientationDegrees()
+        }
+
         val payload = HashMap<String, Any?>()
         payload["timestampMs"] = nowMs
         payload["ax"] = ax.toDouble()
@@ -204,11 +226,11 @@ class EnoSensorBridge(private val activity: Activity) :
         gravZ?.let { payload["gravZ"] = it.toDouble() }
         ambientLux?.let { payload["ambientLux"] = it.toDouble() }
         nearProximity?.let { payload["nearProximity"] = it }
-        payload["orientationDegrees"] = currentOrientationDegrees()
+        payload["orientationDegrees"] = cachedOrientationDegrees
         payload["hasAccelerometer"] = hasAccel
         payload["hasGyroscope"] = hasGyro
 
-        activity.runOnUiThread {
+        mainHandler.post {
             eventSink?.success(payload)
         }
     }
