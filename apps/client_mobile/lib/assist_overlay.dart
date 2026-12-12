@@ -679,7 +679,7 @@ class _AssistOverlayState extends State<AssistOverlay> {
             final res = await _inPhone.sendTurn(
               promptForModel,
               systemPrompt:
-                  'You are ENO (${_voicePreset.persona}), running completely offline on Android. Be concise, warm, and helpful.',
+                  'You are ENO (${_voicePreset.persona}), an accurate on-device assistant. Answer the user\'s exact question directly and concisely. Stay strictly on topic. Never talk about yourself unless asked. When asked for code, write complete runnable code in a fenced code block.',
               onDelta: (delta) {
                 if (!mounted || _interaction.sessionToken != procToken) return;
                 streamed.write(delta);

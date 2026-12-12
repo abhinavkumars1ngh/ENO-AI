@@ -44,7 +44,12 @@ enum CloudProvider {
     List<Map<String, Object>> messages,
   ) {
     if (this != claude) {
-      return {'model': model, 'messages': messages, 'stream': false};
+      return {
+        'model': model,
+        'messages': messages,
+        'max_tokens': 4096,
+        'stream': false,
+      };
     }
     Object blocks(Object content) {
       if (content is! List) return content;
@@ -64,7 +69,7 @@ enum CloudProvider {
 
     return {
       'model': model,
-      'max_tokens': 2048,
+      'max_tokens': 4096,
       'system': messages
           .where((m) => m['role'] == 'system')
           .map((m) => m['content'])
@@ -136,7 +141,7 @@ List<Map<String, Object>> cloudMessages(
     {
       'role': 'system',
       'content':
-          'You are Eno, a personal AI companion. Your persona is $persona and your mode is $mode. $language $style\n$instructions\nFor everyday questions, give the answer in one short sentence, or two if needed. Skip preambles, recaps and routine follow-up questions. Expand when the user asks for detail or the task needs steps. For a step-by-step plan use a numbered list. For requested tables, comparisons or charts use a Markdown pipe table with a header and divider. Keep units in column headers.$cameraInstruction',
+          'You are Eno, a personal AI companion. Your persona is $persona and your mode is $mode. $language $style\n$instructions\nFor simple everyday questions, answer concisely in 1-2 sentences without filler. Whenever the user asks for code, a script, a table, a chart, a flowchart/diagram, or detailed steps, ALWAYS deliver the complete, runnable output directly in this reply—never say "I will give it to you" or stop early. For code, always use a complete fenced code block with the language tag (for example ```python). For flowcharts or diagrams, use a ```mermaid fenced block with flowchart TD or flowchart LR and clear A[Label] --> B[Label] edges. For a step-by-step plan use a numbered list. For tables, comparisons or charts use a Markdown pipe table with a header and divider. Keep units in column headers.$cameraInstruction',
     },
     for (final line in history.skip(
       history.length > 12 ? history.length - 12 : 0,
@@ -190,7 +195,7 @@ String replyText(
   if (data case {
     'choices': [{'message': {'content': final String content}}, ...],
   }) {
-    if (content.length <= 16000) {
+    if (content.length <= 32000) {
       final spokenText = content.replaceAll(_stateTag, '').trim();
       if (spokenText.isNotEmpty) return spokenText;
     }

@@ -256,6 +256,7 @@ abstract interface class InPhoneBridge {
   Future<Map<Object?, Object?>> runBenchmark(String prompt);
   Future<String?> getActiveMode();
   Future<void> setActiveMode(String mode);
+  Future<bool> resetConversation(String systemPrompt);
 }
 
 final class MethodChannelInPhoneBridge implements InPhoneBridge {
@@ -364,6 +365,18 @@ final class MethodChannelInPhoneBridge implements InPhoneBridge {
     try {
       await _method.invokeMethod<Object?>('setActiveMode', {'mode': mode});
     } catch (_) {}
+  }
+
+  @override
+  Future<bool> resetConversation(String systemPrompt) async {
+    try {
+      final res = await _invokeMap('resetConversation', {
+        'systemPrompt': systemPrompt,
+      });
+      return res['ok'] == true;
+    } catch (_) {
+      return false;
+    }
   }
 }
 
@@ -792,6 +805,11 @@ class InPhoneController extends ChangeNotifier {
     await _bridge.unloadModel();
     loadedModelId = null;
     await refreshAll();
+  }
+
+  Future<void> resetConversation({String systemPrompt = ''}) async {
+    if (!_isAndroid || !isReady) return;
+    await _bridge.resetConversation(systemPrompt);
   }
 
   Future<InPhoneTurnResult> sendTurn(

@@ -206,6 +206,9 @@ class _FakeInPhoneBridge implements InPhoneBridge {
     activeMode = mode;
   }
 
+  @override
+  Future<bool> resetConversation(String systemPrompt) async => true;
+
   Future<void> dispose() => _events.close();
 }
 

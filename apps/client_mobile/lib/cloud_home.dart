@@ -146,11 +146,14 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
 
   String _inPhoneSystemPrompt() {
     final style = mode == 'Academic'
-        ? 'Be structured, precise, and clear.'
-        : 'Be warm, concise, natural, and conversational.';
-    return 'You are ENO, a personal AI companion (persona: $persona). '
-        'You are running completely offline on the user\'s Android phone. '
-        '$style Keep replies helpful and direct.';
+        ? 'Be structured, precise, and factual.'
+        : 'Be clear, direct, and helpful.';
+    return 'You are ENO ($persona), an accurate on-device AI assistant. '
+        'Answer the user\'s exact question directly and stay strictly on topic. '
+        'Never talk about yourself or add filler unless asked. '
+        'When asked for code, always output complete runnable code inside a fenced code block (e.g. ```python). '
+        'When asked for steps, tables, or flowcharts, output numbered steps, a Markdown pipe table, or a ```mermaid flowchart directly. '
+        'If you do not know a fact, say so briefly instead of guessing. $style';
   }
 
   Future<void> _openInPhoneSettings() async {
@@ -1446,6 +1449,13 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                         status = '';
                       });
                     } else {
+                      if (isInPhone) {
+                        unawaited(
+                          inPhone.resetConversation(
+                            systemPrompt: _inPhoneSystemPrompt(),
+                          ),
+                        );
+                      }
                       setState(() {
                         recentFitness = null;
                         history.clear();

@@ -17,6 +17,7 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.SamplerConfig
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -320,6 +321,10 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) {
                     val prompt = call.argument<String>("prompt")
                         ?: "In two short sentences, explain what makes an on-device assistant private."
                     runBenchmarkAsync(prompt, result)
+                }
+                "resetConversation" -> {
+                    val prompt = call.argument<String>("systemPrompt") ?: ""
+                    resetConversationAsync(prompt, result)
                 }
                 else -> result.notImplemented()
             }
@@ -717,13 +722,17 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) {
                 newEngine.initialize()
                 initialized = true
 
-                val convCfg = if (systemPrompt.isNotBlank()) {
-                    ConversationConfig(
-                        systemInstruction = Contents.of(systemPrompt),
-                    )
-                } else {
-                    ConversationConfig()
+                val effectivePrompt = systemPrompt.ifBlank {
+                    "You are ENO, an accurate, helpful on-device AI assistant. Answer the user's exact question directly and concisely. Stay strictly on topic. When asked for code, output complete runnable code in a fenced code block (e.g. ```python). Never invent facts or talk about yourself unprompted."
                 }
+                val convCfg = ConversationConfig(
+                    systemInstruction = Contents.of(effectivePrompt),
+                    samplerConfig = SamplerConfig(
+                        topK = 32,
+                        topP = 0.9,
+                        temperature = 0.35,
+                    ),
+                )
                 val newConv = newEngine.createConversation(convCfg)
 
                 engine = newEngine
@@ -773,6 +782,39 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) {
             generationJob?.cancel()
             closeEngineInternal()
             mainHandler.post { result.success(mapOf("ok" to true)) }
+        }
+    }
+
+    private fun resetConversationAsync(systemPrompt: String, result: MethodChannel.Result) {
+        engineScope.launch {
+            val eng = engine
+            if (eng == null) {
+                mainHandler.post { result.success(mapOf("ok" to false)) }
+                return@launch
+            }
+            try {
+                generationCancelled.set(true)
+                generationJob?.cancel()
+                try { conversation?.close() } catch (_: Throwable) {}
+                val effectivePrompt = systemPrompt.ifBlank {
+                    "You are ENO, an accurate, helpful on-device AI assistant. Answer the user's exact question directly and concisely. Stay strictly on topic. When asked for code, output complete runnable code in a fenced code block (e.g. ```python). Never invent facts or talk about yourself unprompted."
+                }
+                conversation = eng.createConversation(
+                    ConversationConfig(
+                        systemInstruction = Contents.of(effectivePrompt),
+                        samplerConfig = SamplerConfig(
+                            topK = 32,
+                            topP = 0.9,
+                            temperature = 0.35,
+                        ),
+                    )
+                )
+                setStatus("ready")
+                mainHandler.post { result.success(mapOf("ok" to true)) }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to reset InPhone conversation", t)
+                mainHandler.post { result.success(mapOf("ok" to false, "error" to t.message)) }
+            }
         }
     }
 

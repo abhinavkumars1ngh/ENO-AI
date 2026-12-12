@@ -114,4 +114,40 @@ void main() {
       expect(find.byType(DataTable), findsNothing);
     }
   });
+
+  testWidgets('renders styled Python code block, Mermaid flowchart, and mixed table + code', (
+    tester,
+  ) async {
+    const reply = '''Here is the Python code and workflow:
+
+```python
+def greet(name):
+    return f"Hello, {name}!"
+```
+
+```mermaid
+flowchart TD
+  A[User Prompt] -->|Analyze| B{Needs Code?}
+  B -->|Yes| C[Return Python]
+```
+
+| Language | Speed |
+| --- | --- |
+| Python | 80 |
+| Dart | 95 |
+''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: GeneratedReply(reply)),
+        ),
+      ),
+    );
+    expect(find.text('PYTHON'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('FLOWCHART'), findsOneWidget);
+    expect(find.text('User Prompt'), findsOneWidget);
+    expect(find.text('Return Python'), findsOneWidget);
+    expect(find.byType(DataTable), findsOneWidget);
+  });
 }
