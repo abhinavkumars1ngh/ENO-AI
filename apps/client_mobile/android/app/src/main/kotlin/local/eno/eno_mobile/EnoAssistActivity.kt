@@ -46,10 +46,16 @@ class EnoAssistActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         Log.d(TAG, "onCreate: initializing compact non-blocking island window")
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.clearFlags(
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        )
+        // IMPORTANT: Keep FLAG_NOT_TOUCH_MODAL so outside touches pass through to
+        // underlying apps, but NEVER set FLAG_NOT_FOCUSABLE on a foreground Activity
+        // window — Android's InputDispatcher triggers an ANR ("Application does not
+        // have a focused window") whenever a resumed Activity refuses focus.
         window.addFlags(
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         )
         window.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
@@ -137,14 +143,11 @@ class EnoAssistActivity : FlutterActivity() {
         lp.y = computeCutoutTopY(compact)
         lp.dimAmount = 0f
 
-        if (focusable) {
-            lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        } else {
-            lp.flags = lp.flags or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        }
+        // Always keep the foreground Activity window focusable (prevents Android
+        // "Application does not have a focused window" ANR) while FLAG_NOT_TOUCH_MODAL
+        // ensures all touches outside the bounded island pass straight through.
+        lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         window.attributes = lp
     }
 
