@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -55,7 +56,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
         private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
-        private const val CURRENT_HISTORY_SCHEMA = 4
+        private const val CURRENT_HISTORY_SCHEMA = 5
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -979,8 +980,14 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             var deepMin: Int = 0,
             var lightMin: Int = 0,
             var remMin: Int = 0,
+            var awakeMin: Int = 0,
+            var timeInBedMin: Int = 0,
             var napMin: Int = 0,
+            var sleepStart: String = "",
+            var sleepWake: String = "",
+            var sleepStages: List<Pair<String, Int>> = emptyList(),
             val hrs: MutableList<Int> = mutableListOf(),
+            val hrsByHour: MutableMap<Int, MutableList<Int>> = mutableMapOf(),
         )
 
         val byDay = linkedMapOf<String, DayAgg>()
@@ -1018,6 +1025,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             }
             if (hr in 30..220) {
                 agg.hrs.add(hr)
+                agg.hrsByHour.getOrPut(dt.hour) { mutableListOf() }.add(hr)
             }
         }
 
@@ -1025,11 +1033,13 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         // Separates main overnight sleep (matching the band's screen) from daytime naps!
         data class SleepSession(
             val wakeDayKey: String,
+            val startIdx: Int,
+            val endIdx: Int,
             val lightMin: Int,
             val deepMin: Int,
             val remMin: Int,
-            val startHour: Int,
-            val wakeHour: Int,
+            val startLabel: String,
+            val wakeLabel: String,
         ) {
             val totalMin: Int get() = lightMin + deepMin + remMin
         }
@@ -1049,14 +1059,18 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 val startDt = Instant.ofEpochSecond(sampleTimestamps[sessStartIdx]).atZone(zone).toLocalDateTime()
                 val wakeDt = Instant.ofEpochSecond(sampleTimestamps[sessLastSleepIdx]).atZone(zone).toLocalDateTime()
                 val wakeDayKey = wakeDt.toLocalDate().toString()
+                val startLbl = "%02d:%02d".format(startDt.hour, startDt.minute)
+                val wakeLbl = "%02d:%02d".format(wakeDt.hour, wakeDt.minute)
                 sessionsByDay.getOrPut(wakeDayKey) { mutableListOf() }.add(
                     SleepSession(
                         wakeDayKey = wakeDayKey,
+                        startIdx = sessStartIdx,
+                        endIdx = sessLastSleepIdx,
                         lightMin = sLight,
                         deepMin = sDeep,
                         remMin = sRem,
-                        startHour = startDt.hour,
-                        wakeHour = wakeDt.hour,
+                        startLabel = startLbl,
+                        wakeLabel = wakeLbl,
                     )
                 )
             }
@@ -1094,12 +1108,38 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
         for ((dayKey, sessions) in sessionsByDay) {
             val agg = byDay.getOrPut(dayKey) { DayAgg() }
-            // Main overnight sleep = longest session (matches the wrist band display)
             val main = sessions.maxByOrNull { it.totalMin } ?: continue
             agg.deepMin = main.deepMin
             agg.lightMin = main.lightMin
             agg.remMin = main.remMin
             agg.napMin = sessions.filter { it !== main }.sumOf { it.totalMin }
+            agg.sleepStart = main.startLabel
+            agg.sleepWake = main.wakeLabel
+            val spanMin = (main.endIdx - main.startIdx + 1).coerceAtLeast(main.totalMin)
+            agg.timeInBedMin = spanMin
+            agg.awakeMin = (spanMin - main.totalMin).coerceAtLeast(0)
+
+            // Build run-length encoded stage timeline for the hypnogram chart
+            val stages = mutableListOf<Pair<String, Int>>()
+            var curStage = ""
+            var curLen = 0
+            for (idx in main.startIdx..main.endIdx) {
+                val st = when (sampleBaseKinds[idx]) {
+                    122 -> "deep"
+                    123 -> "rem"
+                    112 -> "light"
+                    else -> "awake"
+                }
+                if (st == curStage) {
+                    curLen++
+                } else {
+                    if (curLen > 0) stages.add(curStage to curLen)
+                    curStage = st
+                    curLen = 1
+                }
+            }
+            if (curLen > 0) stages.add(curStage to curLen)
+            agg.sleepStages = stages
         }
 
         val topKinds = kindCounts.entries.sortedByDescending { it.value }.take(8)
@@ -1121,12 +1161,47 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             } else {
                 agg.steps
             }
+            val eff = if (agg.timeInBedMin > 0) {
+                ((sleepTotal * 100.0) / agg.timeInBedMin).toInt().coerceIn(0, 100)
+            } else 0
+            val durScore = ((sleepTotal / 480.0).coerceIn(0.0, 1.0) * 60.0)
+            val effScore = (eff / 100.0) * 25.0
+            val deepBonus = if (sleepTotal > 0) ((agg.deepMin.toDouble() / sleepTotal) / 0.15).coerceIn(0.0, 1.0) * 15.0 else 0.0
+            val sleepScore = if (sleepTotal > 0) (durScore + effScore + deepBonus).toInt().coerceIn(1, 100) else 0
+
+            val stagesArr = JSONArray()
+            for ((st, mins) in agg.sleepStages) {
+                stagesArr.put(JSONObject().apply {
+                    put("stage", st)
+                    put("minutes", mins)
+                })
+            }
+            val hrHourlyArr = JSONArray()
+            for (h in 0..23) {
+                val list = agg.hrsByHour[h] ?: continue
+                if (list.isEmpty()) continue
+                hrHourlyArr.put(JSONObject().apply {
+                    put("hour", h)
+                    put("avg", list.average().toInt())
+                    put("min", list.min())
+                    put("max", list.max())
+                })
+            }
+
             val obj = JSONObject().apply {
                 put("steps", authoritativeSteps)
                 put("sleepMinutes", sleepTotal)
                 put("deepMin", agg.deepMin)
                 put("lightMin", agg.lightMin)
                 put("remMin", agg.remMin)
+                put("awakeMin", agg.awakeMin)
+                put("timeInBedMin", agg.timeInBedMin)
+                put("sleepEfficiency", eff)
+                put("sleepScore", sleepScore)
+                put("sleepStart", agg.sleepStart)
+                put("sleepWake", agg.sleepWake)
+                put("sleepStages", stagesArr)
+                put("hrHourly", hrHourlyArr)
                 put("napMin", agg.napMin)
                 if (agg.hrs.isNotEmpty()) {
                     put("heartRateMin", agg.hrs.min())
@@ -1219,9 +1294,44 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         while (keys.hasNext()) {
             val k = keys.next()
             val obj = root.optJSONObject(k) ?: continue
+            val stagesList = mutableListOf<Map<String, Any?>>()
+            val sArr = obj.optJSONArray("sleepStages")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val item = sArr.optJSONObject(i) ?: continue
+                    stagesList.add(mapOf("stage" to item.optString("stage"), "minutes" to item.optInt("minutes")))
+                }
+            }
+            val hrHourlyList = mutableListOf<Map<String, Any?>>()
+            val hArr = obj.optJSONArray("hrHourly")
+            if (hArr != null) {
+                for (i in 0 until hArr.length()) {
+                    val item = hArr.optJSONObject(i) ?: continue
+                    hrHourlyList.add(
+                        mapOf(
+                            "hour" to item.optInt("hour"),
+                            "avg" to item.optInt("avg"),
+                            "min" to item.optInt("min"),
+                            "max" to item.optInt("max"),
+                        )
+                    )
+                }
+            }
             out[k] = mapOf(
                 "steps" to obj.optInt("steps", 0),
                 "sleepMinutes" to obj.optInt("sleepMinutes", 0),
+                "deepMin" to obj.optInt("deepMin", 0),
+                "lightMin" to obj.optInt("lightMin", 0),
+                "remMin" to obj.optInt("remMin", 0),
+                "awakeMin" to obj.optInt("awakeMin", 0),
+                "timeInBedMin" to obj.optInt("timeInBedMin", 0),
+                "sleepEfficiency" to obj.optInt("sleepEfficiency", 0),
+                "sleepScore" to obj.optInt("sleepScore", 0),
+                "sleepStart" to obj.optString("sleepStart", ""),
+                "sleepWake" to obj.optString("sleepWake", ""),
+                "napMin" to obj.optInt("napMin", 0),
+                "sleepStages" to stagesList,
+                "hrHourly" to hrHourlyList,
                 "heartRateMin" to obj.optInt("heartRateMin", -1).takeIf { it > 0 },
                 "heartRateMax" to obj.optInt("heartRateMax", -1).takeIf { it > 0 },
                 "heartRateAvg" to obj.optInt("heartRateAvg", -1).takeIf { it > 0 },

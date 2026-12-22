@@ -314,6 +314,7 @@ class EnoAndroidTools(private val activity: Activity) {
                     }
                     // Direct BLE Fitness Band methods
                     "bleGetStatus" -> safeSuccess(result, bleManager.getSnapshot())
+                    "bleGetDetailedHistory" -> safeSuccess(result, bleManager.getStoredHistoryDays())
                     "bleRequestPermissions" -> {
                         if (bleManager.hasPermissions()) {
                             safeSuccess(result, true)

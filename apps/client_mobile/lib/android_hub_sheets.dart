@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'eno_theme.dart';
+import 'wellbeing_detail_sheets.dart';
 
 const _androidToolsChannel = MethodChannel('local.eno/android_tools');
 
@@ -827,6 +828,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     required String value,
     required String subtitle,
     bool highlighted = false,
+    VoidCallback? onTap,
   }) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -838,66 +840,76 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
         ? Color.lerp(tint, Colors.white, 0.32)!
         : Color.lerp(tint, Colors.black, 0.18)!;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: highlighted
-              ? tint.withValues(alpha: 0.65)
-              : tint.withValues(alpha: isDark ? 0.22 : 0.18),
-          width: highlighted ? 1.2 : 0.8,
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: highlighted
+                ? tint.withValues(alpha: 0.65)
+                : tint.withValues(alpha: isDark ? 0.22 : 0.18),
+            width: highlighted ? 1.2 : 0.8,
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  shape: BoxShape.circle,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, size: 15, color: iconColor),
                 ),
-                child: Icon(icon, size: 15, color: iconColor),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
+                if (onTap != null)
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              value,
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            value,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-              fontFeatures: const [FontFeature.tabularFigures()],
             ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: cs.onSurfaceVariant,
-              fontSize: 11.5,
+            const SizedBox(height: 3),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                fontSize: 11.5,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1223,8 +1235,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
           ),
         ),
         const SizedBox(height: 16),
-        // 02 · Organic Pastel Bento Cards (Heart Rate + Sleep)
-        _sectionLabel(context, '02', 'Vitals & rest'),
+        // 02 · Organic Pastel Bento Cards (Heart Rate + Sleep + Burn + Distance)
+        _sectionLabel(context, '02', 'Vitals & rest · tap for details'),
         Row(
           children: [
             Expanded(
@@ -1236,6 +1248,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 value: heartRateBpm != null ? '$heartRateBpm bpm' : 'No data',
                 subtitle: heartRateAt ?? 'Connect band or sync',
                 highlighted: isBleLiveHr,
+                onTap: () => showHeartRateDetailSheet(context, summary: _data),
               ),
             ),
             const SizedBox(width: 10),
@@ -1249,6 +1262,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                     ? '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m'
                     : 'No data',
                 subtitle: sleepDetail ?? 'Last night',
+                onTap: () => showSleepDetailSheet(context, summary: _data),
               ),
             ),
           ],
@@ -1264,6 +1278,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 title: 'Active burn',
                 value: '$activeCalories kcal',
                 subtitle: '${_workouts.length} workout(s) today',
+                onTap: () => showMovementDetailSheet(context, summary: _data),
               ),
             ),
             const SizedBox(width: 10),
@@ -1275,6 +1290,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 title: 'Distance',
                 value: distanceKm > 0 ? '$distanceKm km' : '0.0 km',
                 subtitle: '${(progress * 100).round()}% of daily goal',
+                onTap: () => showMovementDetailSheet(context, summary: _data),
               ),
             ),
           ],
