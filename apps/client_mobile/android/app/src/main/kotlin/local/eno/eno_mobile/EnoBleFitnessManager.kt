@@ -54,6 +54,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val TAG = "ENO_BLE"
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
+        private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
+        private const val CURRENT_HISTORY_SCHEMA = 2
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -118,8 +120,9 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     // Huami activity/sleep/HR history streaming state
     @Volatile private var historyFetching: Boolean = false
     @Volatile private var historyFetchStartEpochSec: Long = 0L
+    @Volatile private var historyExpectedSamples: Int = 0
     @Volatile private var historySamplesReceived: Int = 0
-    private val historyRawRecords = mutableListOf<ByteArray>()
+    private val historyRawPackets = mutableListOf<ByteArray>()
 
     private val discoveredDevices = ConcurrentHashMap<String, Map<String, Any?>>()
     private var activeScanCallback: ScanCallback? = null
@@ -135,6 +138,13 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var opInFlight = false
 
     init {
+        // Wipe legacy 4-byte-decoded Mi Band 6 history cache so fresh 8-byte data is clean
+        if (prefs.getInt(KEY_HISTORY_SCHEMA, 0) < CURRENT_HISTORY_SCHEMA) {
+            prefs.edit()
+                .remove(KEY_HISTORY_JSON)
+                .putInt(KEY_HISTORY_SCHEMA, CURRENT_HISTORY_SCHEMA)
+                .apply()
+        }
         loadTodayFromStoredHistory()
     }
 
@@ -473,8 +483,9 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         val actData = miSvc.getCharacteristic(UUID_MI_ACTIVITY_DATA) ?: return false
 
         historyFetching = true
+        historyExpectedSamples = 0
         historySamplesReceived = 0
-        synchronized(historyRawRecords) { historyRawRecords.clear() }
+        synchronized(historyRawPackets) { historyRawPackets.clear() }
 
         val startDt = LocalDateTime.now().minusDays(days.coerceIn(1, 30).toLong())
         val year = startDt.year
@@ -888,7 +899,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         when {
             cmd == 0x01 && status == 0x01 && bytes.size >= 15 -> {
                 val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                val totalBytes = buf.getInt(3)
+                val totalSamples = buf.getInt(3)
+                historyExpectedSamples = totalSamples
                 val year = buf.getShort(7).toInt() and 0xFFFF
                 val month = (bytes[9].toInt() and 0xFF).coerceIn(1, 12)
                 val day = (bytes[10].toInt() and 0xFF).coerceIn(1, 31)
@@ -900,8 +912,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                         .atZone(ZoneId.systemDefault())
                         .toEpochSecond()
                 }.getOrElse { System.currentTimeMillis() / 1000L - 86400L }
-                Log.d(TAG, "Band history header: totalBytes=$totalBytes start=$year-$month-$day $hour:$minute")
-                if (totalBytes > 0) {
+                Log.d(TAG, "Band history header: totalSamples=$totalSamples start=$year-$month-$day $hour:$minute")
+                if (totalSamples > 0) {
                     val fetchCtrl = g.getService(UUID_MI_BAND_SERVICE_1)?.getCharacteristic(UUID_MI_FETCH_CONTROL)
                     if (fetchCtrl != null) {
                         synchronized(opQueue) { opQueue.add(GattOp.Write(fetchCtrl, byteArrayOf(0x02))) }
@@ -925,26 +937,42 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     }
 
     private fun handleHuamiActivityPacket(bytes: ByteArray) {
-        // Packet format: byte 0 = packet sequence counter, followed by up to 4 x 4-byte minute samples
+        // Byte 0 is the packet sequence counter; bytes[1..] are raw minute sample bytes (4 or 8 bytes/sample).
         if (bytes.size < 5) return
-        val sampleCount = (bytes.size - 1) / 4
-        synchronized(historyRawRecords) {
-            for (i in 0 until sampleCount) {
-                val offset = 1 + i * 4
-                historyRawRecords.add(bytes.copyOfRange(offset, offset + 4))
-            }
-            historySamplesReceived = historyRawRecords.size
+        val payload = bytes.copyOfRange(1, bytes.size)
+        synchronized(historyRawPackets) {
+            historyRawPackets.add(payload)
+            historySamplesReceived = historyRawPackets.size
         }
     }
 
     private fun decodeAndPersistHistory() {
-        val records = synchronized(historyRawRecords) { historyRawRecords.toList() }
-        if (records.isEmpty()) {
+        val packets = synchronized(historyRawPackets) { historyRawPackets.toList() }
+        if (packets.isEmpty()) {
             protocolNote = "Band history sync complete (0 new minute samples)."
             return
         }
+        val totalPayloadBytes = packets.sumOf { it.size }
+        // Auto-detect Mi Band 5/6 (8-byte samples) vs Mi Band 3/4 (4-byte samples) using header totalSamples!
+        val bytesPerSample = if (historyExpectedSamples > 0 && (totalPayloadBytes / historyExpectedSamples) >= 8) {
+            8
+        } else if (deviceName.contains("Band 5", ignoreCase = true) || deviceName.contains("Band 6", ignoreCase = true)) {
+            8
+        } else {
+            4
+        }
+        val sampleCount = totalPayloadBytes / bytesPerSample
+        val flat = ByteArray(totalPayloadBytes)
+        var pos = 0
+        for (p in packets) {
+            System.arraycopy(p, 0, flat, pos, p.size)
+            pos += p.size
+        }
+
         val zone = ZoneId.systemDefault()
-        val startSec = if (historyFetchStartEpochSec > 0L) historyFetchStartEpochSec else (System.currentTimeMillis() / 1000L - records.size * 60L)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val startSec = if (historyFetchStartEpochSec > 0L) historyFetchStartEpochSec else (nowSec - sampleCount * 60L)
+        val todayKey = LocalDate.now(zone).toString()
 
         data class DayAgg(
             var steps: Int = 0,
@@ -955,61 +983,87 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         )
 
         val byDay = linkedMapOf<String, DayAgg>()
-        for (i in records.indices) {
-            val rec = records[i]
-            val kind = rec[0].toInt() and 0xFF
-            val stp = rec[2].toInt() and 0xFF
-            val hr = rec[3].toInt() and 0xFF
+        val kindCounts = mutableMapOf<Int, Int>()
+
+        for (i in 0 until sampleCount) {
+            val offset = i * bytesPerSample
+            val kind = flat[offset].toInt() and 0xFF
+            val stp = flat[offset + 2].toInt() and 0xFF
+            val hr = flat[offset + 3].toInt() and 0xFF
             val tsSec = startSec + i * 60L
+            // Never attribute future timestamps beyond now + 5 min
+            if (tsSec > nowSec + 300L) break
+
+            kindCounts[kind] = (kindCounts[kind] ?: 0) + 1
             val dt = Instant.ofEpochSecond(tsSec).atZone(zone).toLocalDateTime()
-            // Attribute overnight sleep (after 20:00) to next morning's wake-up date
+            // Huami Mi Band 5/6 sleep rawKind codes (matching Gadgetbridge):
+            // 112 / 121 = Light Sleep, 122 = Deep Sleep, 123 = REM Sleep
             val isSleep = kind == 112 || kind == 121 || kind == 122 || kind == 123
+            val isNotWorn = kind == 0 || kind == 3 || kind == 6 || kind == 83 || kind == 99 || kind == 100 || kind == 115 || kind == 126 || kind == 254 || kind == 255
+
             val dayKey = if (isSleep && dt.hour >= 20) {
                 dt.toLocalDate().plusDays(1).toString()
             } else {
                 dt.toLocalDate().toString()
             }
             val agg = byDay.getOrPut(dayKey) { DayAgg() }
-            if (stp in 1..250) agg.steps += stp
+            if (!isNotWorn && stp in 1..250) {
+                agg.steps += stp
+            }
             when (kind) {
                 122 -> agg.deepMin++
                 123 -> agg.remMin++
                 112, 121 -> agg.lightMin++
             }
-            if (hr in 25..240) agg.hrs.add(hr)
+            if (hr in 30..220) {
+                agg.hrs.add(hr)
+            }
         }
 
-        // Merge with previously stored BLE history JSON
+        val topKinds = kindCounts.entries.sortedByDescending { it.value }.take(8)
+            .joinToString(", ") { "${it.key}:${it.value}" }
+        Log.d(
+            TAG,
+            "Decoded $sampleCount samples (${bytesPerSample}B/sample, expected=$historyExpectedSamples) across ${byDay.size} days. Top rawKinds=[$topKinds]"
+        )
+
+        // Replace stored days cleanly (no double-counting!) and keep TODAY's steps authoritative from live 00000007
         val existingRoot = runCatching {
             JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
         }.getOrElse { JSONObject() }
 
         for ((dayKey, agg) in byDay) {
             val sleepTotal = agg.deepMin + agg.lightMin + agg.remMin
-            val prev = existingRoot.optJSONObject(dayKey)
+            val authoritativeSteps = if (dayKey == todayKey && (steps ?: 0) > 0) {
+                steps!!
+            } else {
+                agg.steps
+            }
             val obj = JSONObject().apply {
-                put("steps", maxOf(agg.steps, prev?.optInt("steps", 0) ?: 0))
-                put("sleepMinutes", maxOf(sleepTotal, prev?.optInt("sleepMinutes", 0) ?: 0))
-                put("deepMin", maxOf(agg.deepMin, prev?.optInt("deepMin", 0) ?: 0))
-                put("lightMin", maxOf(agg.lightMin, prev?.optInt("lightMin", 0) ?: 0))
-                put("remMin", maxOf(agg.remMin, prev?.optInt("remMin", 0) ?: 0))
+                put("steps", authoritativeSteps)
+                put("sleepMinutes", sleepTotal)
+                put("deepMin", agg.deepMin)
+                put("lightMin", agg.lightMin)
+                put("remMin", agg.remMin)
                 if (agg.hrs.isNotEmpty()) {
                     put("heartRateMin", agg.hrs.min())
                     put("heartRateMax", agg.hrs.max())
                     put("heartRateAvg", agg.hrs.average().toInt())
-                } else if (prev != null && prev.has("heartRateAvg")) {
-                    put("heartRateMin", prev.optInt("heartRateMin"))
-                    put("heartRateMax", prev.optInt("heartRateMax"))
-                    put("heartRateAvg", prev.optInt("heartRateAvg"))
                 }
             }
             existingRoot.put(dayKey, obj)
+            Log.d(
+                TAG,
+                "BLE Day $dayKey: steps=$authoritativeSteps sleep=${sleepTotal}m (D:${agg.deepMin}/L:${agg.lightMin}/R:${agg.remMin}) hrs=${agg.hrs.size}"
+            )
         }
 
-        prefs.edit().putString(KEY_HISTORY_JSON, existingRoot.toString()).apply()
+        prefs.edit()
+            .putInt(KEY_HISTORY_SCHEMA, CURRENT_HISTORY_SCHEMA)
+            .putString(KEY_HISTORY_JSON, existingRoot.toString())
+            .apply()
         loadTodayFromStoredHistory()
-        protocolNote = "Synced ${records.size} minute samples (${byDay.size} day(s) of steps, sleep & HR) directly from $deviceName!"
-        Log.d(TAG, protocolNote)
+        protocolNote = "Synced $sampleCount minutes (${byDay.size} days, ${bytesPerSample}B format) directly from $deviceName."
     }
 
     private fun persistTodayLiveSnapshot() {
@@ -1020,7 +1074,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             }.getOrElse { JSONObject() }
             val prev = root.optJSONObject(todayKey)
             val obj = JSONObject().apply {
-                put("steps", maxOf(steps ?: 0, prev?.optInt("steps", 0) ?: 0))
+                // Live 00000007 steps is always authoritative for today!
+                put("steps", if ((steps ?: 0) > 0) steps!! else (prev?.optInt("steps", 0) ?: 0))
                 put("sleepMinutes", maxOf(sleepMinutesToday, prev?.optInt("sleepMinutes", 0) ?: 0))
                 if (prev != null) {
                     if (prev.has("deepMin")) put("deepMin", prev.optInt("deepMin"))
@@ -1049,7 +1104,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         }.getOrNull() ?: return
         val obj = root.optJSONObject(todayKey) ?: return
         val s = obj.optInt("steps", 0)
-        if (s > (steps ?: 0)) steps = s
+        // Only seed steps from stored history if live 00000007 hasn't reported yet
+        if ((steps ?: 0) == 0 && s > 0) steps = s
         val sl = obj.optInt("sleepMinutes", 0)
         if (sl > 0) {
             sleepMinutesToday = sl
