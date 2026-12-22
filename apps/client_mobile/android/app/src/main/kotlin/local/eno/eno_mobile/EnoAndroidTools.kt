@@ -1415,10 +1415,11 @@ class EnoAndroidTools(private val activity: Activity) {
             if (bHrMin != null) hrMin = bHrMin
             if (bHrMax != null) hrMax = bHrMax
             if (bHrAvg != null) hrAvg = bHrAvg
-            if (bSteps > steps) steps = bSteps
-            if (bCal > activeCal) activeCal = bCal
-            if (bDist > distanceKm) distanceKm = bDist
-            if (bSleep > sleepMin) {
+            // Band's live realtime counters are authoritative when connected
+            if (bSteps > 0) steps = bSteps
+            if (bCal > 0) activeCal = bCal
+            if (bDist > 0.0) distanceKm = bDist
+            if (bSleep > 0) {
                 sleepMin = bSleep
                 if (!bSleepDetail.isNullOrBlank()) merged["sleepDetail"] = bSleepDetail
             }
@@ -1680,7 +1681,9 @@ class EnoAndroidTools(private val activity: Activity) {
             }
         }
 
-        // 2b. Merge Direct BLE Band stored multi-day history (steps, sleep, HR)
+        // 2b. Merge Direct BLE Band stored multi-day history (steps, sleep, HR).
+        // When BLE Band has recorded data for a day, prefer the band's exact counts over
+        // overlapping Health Connect raw StepsRecord chunks so past days match the band!
         val allowBleHist = selectedPkg.isEmpty() || selectedPkg == "eno:ble"
         if (allowBleHist) {
             val bleDays = runCatching { bleManager.getStoredHistoryDays() }.getOrElse { emptyMap() }
@@ -1692,11 +1695,12 @@ class EnoAndroidTools(private val activity: Activity) {
                 val bHrAvg = (bm["heartRateAvg"] as? Number)?.toLong()
                 val bHrMin = (bm["heartRateMin"] as? Number)?.toLong()
                 val bHrMax = (bm["heartRateMax"] as? Number)?.toLong()
-                if (bSteps > b.steps) b.steps = bSteps
-                if (bSleep > b.sleepMinutes) b.sleepMinutes = bSleep
-                if (b.hrSamples.isEmpty()) {
+                if (bSteps > 0L) b.steps = bSteps
+                if (bSleep > 0L) b.sleepMinutes = bSleep
+                if (bHrAvg != null && bHrAvg in 25L..240L) {
+                    b.hrSamples.clear()
                     if (bHrMin != null && bHrMin in 25L..240L) b.hrSamples.add(bHrMin)
-                    if (bHrAvg != null && bHrAvg in 25L..240L) b.hrSamples.add(bHrAvg)
+                    b.hrSamples.add(bHrAvg)
                     if (bHrMax != null && bHrMax in 25L..240L) b.hrSamples.add(bHrMax)
                 }
             }

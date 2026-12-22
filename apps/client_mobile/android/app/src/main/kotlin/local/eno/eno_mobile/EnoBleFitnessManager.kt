@@ -55,7 +55,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
         private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
-        private const val CURRENT_HISTORY_SCHEMA = 2
+        private const val CURRENT_HISTORY_SCHEMA = 3
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -984,36 +984,43 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
         val byDay = linkedMapOf<String, DayAgg>()
         val kindCounts = mutableMapOf<Int, Int>()
+        val todayBaseKinds = mutableMapOf<Int, Int>()
 
         for (i in 0 until sampleCount) {
             val offset = i * bytesPerSample
             val kind = flat[offset].toInt() and 0xFF
+            // On Mi Band 5/6, bit 7 (0x80) is a flag bit; bits 0..6 are the Huami activity/sleep category:
+            // 112 (0x70), 121 (0x79), 124 (0x7C) = Light Sleep
+            // 122 (0x7A) = Deep Sleep
+            // 123 (0x7B) = REM Sleep
+            val baseKind = kind and 0x7F
             val stp = flat[offset + 2].toInt() and 0xFF
             val hr = flat[offset + 3].toInt() and 0xFF
             val tsSec = startSec + i * 60L
             // Never attribute future timestamps beyond now + 5 min
             if (tsSec > nowSec + 300L) break
 
-            kindCounts[kind] = (kindCounts[kind] ?: 0) + 1
+            kindCounts[baseKind] = (kindCounts[baseKind] ?: 0) + 1
             val dt = Instant.ofEpochSecond(tsSec).atZone(zone).toLocalDateTime()
-            // Huami Mi Band 5/6 sleep rawKind codes (matching Gadgetbridge):
-            // 112 / 121 = Light Sleep, 122 = Deep Sleep, 123 = REM Sleep
-            val isSleep = kind == 112 || kind == 121 || kind == 122 || kind == 123
-            val isNotWorn = kind == 0 || kind == 3 || kind == 6 || kind == 83 || kind == 99 || kind == 100 || kind == 115 || kind == 126 || kind == 254 || kind == 255
+            val isSleep = baseKind == 112 || baseKind == 121 || baseKind == 122 || baseKind == 123 || baseKind == 124
+            val isNotWorn = baseKind == 0 || baseKind == 3 || baseKind == 6 || baseKind == 83 || baseKind == 99 || baseKind == 100 || baseKind == 115 || baseKind == 126 || baseKind == 127
 
             val dayKey = if (isSleep && dt.hour >= 20) {
                 dt.toLocalDate().plusDays(1).toString()
             } else {
                 dt.toLocalDate().toString()
             }
+            if (dayKey == todayKey) {
+                todayBaseKinds[baseKind] = (todayBaseKinds[baseKind] ?: 0) + 1
+            }
             val agg = byDay.getOrPut(dayKey) { DayAgg() }
             if (!isNotWorn && stp in 1..250) {
                 agg.steps += stp
             }
-            when (kind) {
+            when (baseKind) {
                 122 -> agg.deepMin++
                 123 -> agg.remMin++
-                112, 121 -> agg.lightMin++
+                112, 121, 124 -> agg.lightMin++
             }
             if (hr in 30..220) {
                 agg.hrs.add(hr)
@@ -1022,9 +1029,11 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
         val topKinds = kindCounts.entries.sortedByDescending { it.value }.take(8)
             .joinToString(", ") { "${it.key}:${it.value}" }
+        val todayKindsStr = todayBaseKinds.entries.sortedByDescending { it.value }.take(8)
+            .joinToString(", ") { "${it.key}:${it.value}" }
         Log.d(
             TAG,
-            "Decoded $sampleCount samples (${bytesPerSample}B/sample, expected=$historyExpectedSamples) across ${byDay.size} days. Top rawKinds=[$topKinds]"
+            "Decoded $sampleCount samples (${bytesPerSample}B/sample, expected=$historyExpectedSamples) across ${byDay.size} days. Top baseKinds=[$topKinds] Today=[$todayKindsStr]"
         )
 
         // Replace stored days cleanly (no double-counting!) and keep TODAY's steps authoritative from live 00000007
