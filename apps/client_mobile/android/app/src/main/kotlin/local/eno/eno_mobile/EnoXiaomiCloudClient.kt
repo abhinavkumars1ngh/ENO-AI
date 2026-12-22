@@ -207,23 +207,106 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
 
     fun completeLoginWithWebCookies(
         cookieHeader: String,
+        stsCookieHeader: String,
         username: String,
         password: String,
         region: String,
     ): Map<String, Any?> {
-        val parsed = mutableMapOf<String, String>()
-        for (part in cookieHeader.split(";")) {
+        val accMap = parseCookieHeader(cookieHeader)
+        val stsMap = parseCookieHeader(stsCookieHeader)
+        val cleanRegion = normalizeRegion(region)
+
+        val passToken = accMap["passToken"].orEmpty()
+        val userId = accMap["userId"]?.takeIf { it.isNotBlank() }
+            ?: stsMap["userId"]?.takeIf { it.isNotBlank() }
+            ?: ""
+        val cUserId = accMap["cUserId"].orEmpty()
+        val stsServiceToken = stsMap["serviceToken"].orEmpty()
+
+        Log.d(
+            TAG,
+            "completeLoginWithWebCookies hasPassToken=${passToken.isNotBlank()} hasUserId=${userId.isNotBlank()} hasStsToken=${stsServiceToken.isNotBlank()}"
+        )
+
+        // 1. Exchange clean passToken + userId for miothealth ssecurity + location (no noisy WebView cookies!)
+        if (passToken.isNotBlank() && (userId.isNotBlank() || cUserId.isNotBlank())) {
+            val ssoCookies = mutableMapOf(
+                "passToken" to passToken,
+                "deviceId" to getOrCreateDeviceId(),
+                "sdkVersion" to "3.9",
+            )
+            if (userId.isNotBlank()) ssoCookies["userId"] = userId
+            if (cUserId.isNotBlank()) ssoCookies["cUserId"] = cUserId
+
+            for (sid in listOf("miothealth", "xiaomiio")) {
+                try {
+                    val resp = httpGet(
+                        "https://account.xiaomi.com/pass/serviceLogin?sid=$sid&_json=true",
+                        ssoCookies,
+                    )
+                    val json = parseXiaomiJson(resp.body)
+                    val code = json.optInt("code", -1)
+                    val ssec = json.optString("ssecurity", "")
+                    val loc = json.optString("location", "")
+                    val uid = json.optString("userId", userId)
+                    Log.d(TAG, "passToken exchange sid=$sid code=$code hasSsec=${ssec.isNotBlank()} hasLoc=${loc.isNotBlank()}")
+
+                    if (code == 0 && ssec.isNotBlank()) {
+                        // Prefer STS token from location redirect, fallback to WebView sts-hlth serviceToken
+                        val token = if (loc.isNotBlank()) {
+                            val stsResp = httpGet(loc, resp.cookies)
+                            stsResp.cookies["serviceToken"]?.takeIf { it.isNotBlank() } ?: stsServiceToken
+                        } else {
+                            stsServiceToken
+                        }
+                        if (token.isNotBlank() && uid.isNotBlank()) {
+                            prefs.edit()
+                                .putString("user_id", uid)
+                                .putString("account_label", username.ifBlank { "Mi ID $uid" })
+                                .putString("ssecurity", ssec)
+                                .putString("service_token", token)
+                                .putString("region", cleanRegion)
+                                .putString("last_error", "")
+                                .apply()
+                            val syncRes = syncToday()
+                            return mapOf(
+                                "ok" to true,
+                                "userId" to uid,
+                                "region" to cleanRegion,
+                                "sync" to syncRes,
+                                "message" to (syncRes["message"] as? String ?: "Connected to Xiaomi Cloud."),
+                            )
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "passToken exchange sid=$sid failed: ${t.message}")
+                }
+            }
+        }
+
+        // 2. Fallback: retry standard login with clean deviceId + passToken
+        val cleanExtra = mutableMapOf(
+            "deviceId" to getOrCreateDeviceId(),
+            "sdkVersion" to "3.9",
+        )
+        if (passToken.isNotBlank()) cleanExtra["passToken"] = passToken
+        if (userId.isNotBlank()) cleanExtra["userId"] = userId
+        if (cUserId.isNotBlank()) cleanExtra["cUserId"] = cUserId
+        lastAuthCookies = cleanExtra
+        return login(username, password, cleanRegion, extraCookies = cleanExtra)
+    }
+
+    private fun parseCookieHeader(header: String): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for (part in header.split(";")) {
             val eq = part.indexOf('=')
             if (eq > 0) {
                 val k = part.substring(0, eq).trim()
                 val v = part.substring(eq + 1).trim()
-                if (k.isNotEmpty() && v.isNotEmpty()) parsed[k] = v
+                if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
             }
         }
-        parsed["deviceId"] = getOrCreateDeviceId()
-        parsed["sdkVersion"] = "3.9"
-        lastAuthCookies = parsed
-        return login(username, password, region, extraCookies = parsed)
+        return out
     }
 
     private fun finalizeLoginFromAuthJson(

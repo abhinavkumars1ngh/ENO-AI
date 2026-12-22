@@ -30,6 +30,7 @@ class EnoXiaomiVerifyActivity : Activity() {
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_COOKIES = "cookies"
         const val RESULT_COOKIES = "result_cookies"
+        const val RESULT_STS_COOKIES = "result_sts_cookies"
         const val RESULT_VERIFIED = "result_verified"
     }
 
@@ -116,14 +117,17 @@ class EnoXiaomiVerifyActivity : Activity() {
                     val u = pageUrl.orEmpty()
                     cm.flush()
                     val hlth = cm.getCookie("https://hlth.io.mi.com").orEmpty()
+                    val stsHlth = cm.getCookie("https://sts-hlth.io.mi.com").orEmpty()
                     val sgHlth = cm.getCookie("https://sg.hlth.io.mi.com").orEmpty()
-                    val hasHlthServiceToken = hlth.contains("serviceToken=") || sgHlth.contains("serviceToken=")
+                    val hasHlthServiceToken = hlth.contains("serviceToken=") ||
+                        stsHlth.contains("serviceToken=") ||
+                        sgHlth.contains("serviceToken=")
                     val onAuthPage = u.contains("/identity/auth") || u.contains("/identity/list")
                     Log.d(
                         TAG,
                         "2FA WebView finished url=${u.substringBefore("?")} onAuthPage=$onAuthPage hasHlthServiceToken=$hasHlthServiceToken"
                     )
-                    if (!onAuthPage && (hasHlthServiceToken || u.contains("hlth.io.mi.com/sts") || u.contains("/identity/result/check"))) {
+                    if (!onAuthPage && (hasHlthServiceToken || u.contains("sts-hlth.io.mi.com") || u.contains("hlth.io.mi.com/sts") || u.contains("/identity/result/check"))) {
                         finishWithCookies(verified = true)
                     }
                 }
@@ -146,18 +150,19 @@ class EnoXiaomiVerifyActivity : Activity() {
         val cm = CookieManager.getInstance()
         cm.flush()
         val accCookies = cm.getCookie("https://account.xiaomi.com").orEmpty()
-        val hlthCookies = cm.getCookie("https://hlth.io.mi.com").orEmpty()
-        val sgCookies = cm.getCookie("https://sg.hlth.io.mi.com").orEmpty()
-        val combined = listOf(accCookies, hlthCookies, sgCookies)
-            .filter { it.isNotBlank() }
-            .joinToString("; ")
+        val stsCookies = listOf(
+            cm.getCookie("https://sts-hlth.io.mi.com").orEmpty(),
+            cm.getCookie("https://hlth.io.mi.com").orEmpty(),
+            cm.getCookie("https://sg.hlth.io.mi.com").orEmpty(),
+        ).filter { it.isNotBlank() }.joinToString("; ")
         Log.d(
             TAG,
-            "2FA WebView returning verified=$verified hasPassToken=${combined.contains("passToken=")} hasServiceToken=${combined.contains("serviceToken=")}"
+            "2FA WebView returning verified=$verified hasPassToken=${accCookies.contains("passToken=")} hasStsToken=${stsCookies.contains("serviceToken=")}"
         )
         val data = Intent().apply {
             putExtra(RESULT_VERIFIED, verified)
-            putExtra(RESULT_COOKIES, combined)
+            putExtra(RESULT_COOKIES, accCookies)
+            putExtra(RESULT_STS_COOKIES, stsCookies)
         }
         setResult(if (verified) RESULT_OK else RESULT_CANCELED, data)
         finish()

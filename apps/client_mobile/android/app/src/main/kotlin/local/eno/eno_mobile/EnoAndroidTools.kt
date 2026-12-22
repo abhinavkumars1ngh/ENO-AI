@@ -483,7 +483,8 @@ class EnoAndroidTools(private val activity: Activity) {
         val pending = pendingXiaomiVerify ?: return true
         pendingXiaomiVerify = null
         val cookies = data?.getStringExtra(EnoXiaomiVerifyActivity.RESULT_COOKIES).orEmpty()
-        if (resultCode != Activity.RESULT_OK && cookies.isBlank()) {
+        val stsCookies = data?.getStringExtra(EnoXiaomiVerifyActivity.RESULT_STS_COOKIES).orEmpty()
+        if (resultCode != Activity.RESULT_OK && cookies.isBlank() && stsCookies.isBlank()) {
             safeSuccess(pending.result, mapOf("ok" to false, "message" to "2FA verification cancelled."))
             return true
         }
@@ -491,6 +492,7 @@ class EnoAndroidTools(private val activity: Activity) {
             val res = withContext(Dispatchers.IO) {
                 xiaomiClient.completeLoginWithWebCookies(
                     cookieHeader = cookies,
+                    stsCookieHeader = stsCookies,
                     username = pending.username,
                     password = pending.password,
                     region = pending.region,
