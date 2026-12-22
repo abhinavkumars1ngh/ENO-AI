@@ -87,6 +87,13 @@ class MainActivity : FlutterActivity(), RecognitionListener {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (tools?.onActivityResult(requestCode, resultCode, data) == true) return
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     private fun scheduleFinishWatchdog() {
         finishWatchdog?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable {

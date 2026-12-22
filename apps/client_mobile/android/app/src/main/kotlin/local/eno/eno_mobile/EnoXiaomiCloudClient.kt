@@ -47,6 +47,26 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
     }
 
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    @Volatile private var lastAuthCookies: Map<String, String> = emptyMap()
+
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString("device_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val rnd = java.security.SecureRandom()
+        val id = (1..16).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        prefs.edit().putString("device_id", id).apply()
+        return id
+    }
+
+    fun getLastAuthCookieHeader(): String {
+        val base = mutableMapOf(
+            "deviceId" to getOrCreateDeviceId(),
+            "sdkVersion" to "3.9",
+        )
+        base.putAll(lastAuthCookies)
+        return base.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
 
     fun isConnected(): Boolean =
         !prefs.getString("service_token", null).isNullOrBlank() &&
@@ -87,26 +107,48 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
         )
     }
 
-    fun login(username: String, password: String, region: String): Map<String, Any?> {
+    fun login(
+        username: String,
+        password: String,
+        region: String,
+        extraCookies: Map<String, String> = emptyMap(),
+    ): Map<String, Any?> {
         val cleanUser = username.trim()
         val cleanPass = password
         val cleanRegion = normalizeRegion(region)
-        if (cleanUser.isEmpty() || cleanPass.isEmpty()) {
+        if (cleanUser.isEmpty() || (cleanPass.isEmpty() && extraCookies.isEmpty())) {
             return mapOf("ok" to false, "message" to "Enter your Xiaomi account email/phone/ID and password.")
         }
 
         return try {
-            // Step 1: Fetch _sign, qs, callback from Xiaomi login endpoint
+            val baseCookies = mutableMapOf(
+                "deviceId" to getOrCreateDeviceId(),
+                "sdkVersion" to "3.9",
+            )
+            baseCookies.putAll(extraCookies)
+
+            // Step 1: Fetch _sign, qs, callback (or direct auto-login if passToken is already valid!)
             val step1 = httpGet(
                 "https://account.xiaomi.com/pass/serviceLogin?sid=miothealth&_json=true",
-                emptyMap()
+                baseCookies,
             )
             val json1 = parseXiaomiJson(step1.body)
+            val code1 = json1.optInt("code", -1)
+
+            // If passToken from 2FA WebView already logged us in on Step 1, finish immediately!
+            if (code1 == 0 && json1.optString("location", "").isNotBlank() && json1.optString("ssecurity", "").isNotBlank()) {
+                return finalizeLoginFromAuthJson(json1, step1.cookies, cleanUser, cleanRegion)
+            }
+
+            if (cleanPass.isEmpty()) {
+                return mapOf("ok" to false, "message" to "Re-enter your Xiaomi password to finish sign-in after verification.")
+            }
+
             val sign = json1.optString("_sign", "")
             val qs = json1.optString("qs", "%3Fsid%3Dmiothealth%26_json%3Dtrue")
             val callback = json1.optString("callback", "https://hlth.io.mi.com/sts")
 
-            // Step 2: Submit credentials with uppercase MD5 password hash
+            // Step 2: Submit credentials with uppercase MD5 password hash + persistent deviceId
             val hash = md5Upper(cleanPass)
             val form = mapOf(
                 "user" to cleanUser,
@@ -122,6 +164,7 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                 form,
                 step1.cookies,
             )
+            lastAuthCookies = step2.cookies
             val json2 = parseXiaomiJson(step2.body)
             val code = json2.optInt("code", -1)
             val notificationUrl = json2.optString("notificationUrl", "")
@@ -132,7 +175,7 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                     "ok" to false,
                     "needsVerification" to true,
                     "verificationUrl" to notificationUrl,
-                    "message" to "Xiaomi requires 2-step verification. Open the verification link in your browser, approve this login, then tap Sign In again.",
+                    "message" to "Xiaomi requires 2-step verification. Tap 'Verify in ENO (2FA)', approve it, and ENO will finish sign-in automatically.",
                 )
             }
             if (captchaUrl.isNotBlank()) {
@@ -147,40 +190,7 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                 return mapOf("ok" to false, "message" to desc)
             }
 
-            val userId = json2.optString("userId", "")
-            val ssecurity = json2.optString("ssecurity", "")
-            val location = json2.optString("location", "")
-            if (userId.isBlank() || ssecurity.isBlank() || location.isBlank()) {
-                return mapOf("ok" to false, "message" to "Xiaomi login response was incomplete. Check your region and try again.")
-            }
-
-            // Step 3: Follow STS redirect to obtain serviceToken cookie
-            val step3 = httpGet(location, step2.cookies)
-            val serviceToken = step3.cookies["serviceToken"]
-                ?: step2.cookies["serviceToken"]
-                ?: ""
-
-            if (serviceToken.isBlank()) {
-                return mapOf("ok" to false, "message" to "Signed in to Xiaomi, but could not obtain a health service token.")
-            }
-
-            prefs.edit()
-                .putString("user_id", userId)
-                .putString("account_label", cleanUser)
-                .putString("ssecurity", ssecurity)
-                .putString("service_token", serviceToken)
-                .putString("region", cleanRegion)
-                .putString("last_error", "")
-                .apply()
-
-            val syncResult = syncToday()
-            mapOf(
-                "ok" to true,
-                "userId" to userId,
-                "region" to cleanRegion,
-                "sync" to syncResult,
-                "message" to (syncResult["message"] as? String ?: "Connected to Xiaomi Cloud."),
-            )
+            finalizeLoginFromAuthJson(json2, step2.cookies, cleanUser, cleanRegion)
         } catch (t: Throwable) {
             Log.w(TAG, "Xiaomi login failed: ${t.message}")
             mapOf(
@@ -188,6 +198,69 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                 "message" to "Xiaomi Cloud sign-in error: ${t.message ?: t.javaClass.simpleName}",
             )
         }
+    }
+
+    fun completeLoginWithWebCookies(
+        cookieHeader: String,
+        username: String,
+        password: String,
+        region: String,
+    ): Map<String, Any?> {
+        val parsed = mutableMapOf<String, String>()
+        for (part in cookieHeader.split(";")) {
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                val v = part.substring(eq + 1).trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) parsed[k] = v
+            }
+        }
+        parsed["deviceId"] = getOrCreateDeviceId()
+        parsed["sdkVersion"] = "3.9"
+        lastAuthCookies = parsed
+        return login(username, password, region, extraCookies = parsed)
+    }
+
+    private fun finalizeLoginFromAuthJson(
+        authJson: JSONObject,
+        cookies: Map<String, String>,
+        accountLabel: String,
+        cleanRegion: String,
+    ): Map<String, Any?> {
+        val userId = authJson.optString("userId", "")
+        val ssecurity = authJson.optString("ssecurity", "")
+        val location = authJson.optString("location", "")
+        if (userId.isBlank() || ssecurity.isBlank() || location.isBlank()) {
+            return mapOf("ok" to false, "message" to "Xiaomi login response was incomplete. Check your region and try again.")
+        }
+
+        // Step 3: Follow STS redirect to obtain serviceToken cookie
+        val step3 = httpGet(location, cookies)
+        val serviceToken = step3.cookies["serviceToken"]
+            ?: cookies["serviceToken"]
+            ?: ""
+
+        if (serviceToken.isBlank()) {
+            return mapOf("ok" to false, "message" to "Signed in to Xiaomi, but could not obtain a health service token.")
+        }
+
+        prefs.edit()
+            .putString("user_id", userId)
+            .putString("account_label", accountLabel.ifBlank { "Mi ID $userId" })
+            .putString("ssecurity", ssecurity)
+            .putString("service_token", serviceToken)
+            .putString("region", cleanRegion)
+            .putString("last_error", "")
+            .apply()
+
+        val syncResult = syncToday()
+        return mapOf(
+            "ok" to true,
+            "userId" to userId,
+            "region" to cleanRegion,
+            "sync" to syncResult,
+            "message" to (syncResult["message"] as? String ?: "Connected to Xiaomi Cloud."),
+        )
     }
 
     fun connectWithToken(

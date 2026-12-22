@@ -3,6 +3,7 @@ package local.eno.eno_mobile
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -160,17 +161,43 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         stopScanInternal()
         discoveredDevices.clear()
 
-        // 1. Always include already-bonded devices first (bands connected to Mi Fitness may not advertise).
+        // 0. First, include currently connected BLE GATT devices (e.g. Xiaomi band held by Mi Fitness,
+        //    which won't advertise while connected!).
+        try {
+            val mgr = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val connectedGatt = mgr?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
+            for (dev in connectedGatt) {
+                val addr = dev.address ?: continue
+                if (isAudioOnlyHeadset(dev)) continue
+                val name = dev.name?.trim().orEmpty().ifBlank { "Connected BLE Band" }
+                discoveredDevices[addr] = mapOf(
+                    "address" to addr,
+                    "name" to name,
+                    "rssi" to 0,
+                    "bonded" to (dev.bondState == BluetoothDevice.BOND_BONDED),
+                    "connectedNow" to true,
+                    "likelyWearable" to true,
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "getConnectedDevices(GATT) failed: ${t.message}")
+        }
+
+        // 1. Include already-bonded BLE/dual wearable devices (skip pure audio headsets/earbuds).
         try {
             for (dev in adapter.bondedDevices.orEmpty()) {
                 val addr = dev.address ?: continue
-                val name = dev.name?.trim().orEmpty().ifBlank { "Paired Bluetooth Device" }
-                val isWearable = looksLikeWearable(name)
+                if (isAudioOnlyHeadset(dev)) continue
+                val name = dev.name?.trim().orEmpty().ifBlank { "Paired BLE Device" }
+                val existing = discoveredDevices[addr]
+                val connectedNow = (existing?.get("connectedNow") as? Boolean) == true
+                val isWearable = connectedNow || looksLikeWearable(name) || dev.type == BluetoothDevice.DEVICE_TYPE_LE
                 discoveredDevices[addr] = mapOf(
                     "address" to addr,
                     "name" to name,
                     "rssi" to 0,
                     "bonded" to true,
+                    "connectedNow" to connectedNow,
                     "likelyWearable" to isWearable,
                 )
             }
@@ -249,7 +276,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
     private fun buildScanResult(): Map<String, Any?> {
         val sorted = discoveredDevices.values.sortedWith(
-            compareByDescending<Map<String, Any?>> { (it["likelyWearable"] as? Boolean) == true }
+            compareByDescending<Map<String, Any?>> { (it["connectedNow"] as? Boolean) == true }
+                .thenByDescending { (it["likelyWearable"] as? Boolean) == true }
                 .thenByDescending { (it["bonded"] as? Boolean) == true }
                 .thenByDescending { (it["rssi"] as? Int) ?: -120 }
         )
@@ -261,12 +289,26 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         )
     }
 
+    @SuppressLint("MissingPermission")
+    private fun isAudioOnlyHeadset(dev: BluetoothDevice): Boolean {
+        return try {
+            val major = dev.bluetoothClass?.majorDeviceClass
+            val name = dev.name?.lowercase(Locale.ROOT).orEmpty()
+            val looksAudioName = listOf("buds", "airpods", "headphone", "headset", "earbud", "speaker", "pods")
+                .any { name.contains(it) }
+            (major == BluetoothClass.Device.Major.AUDIO_VIDEO || looksAudioName) &&
+                dev.type != BluetoothDevice.DEVICE_TYPE_LE
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun looksLikeWearable(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
         return listOf(
-            "xiaomi", "mi band", "smart band", "redmi", "watch", "band",
-            "amazfit", "zepp", "garmin", "polar", "fitbit", "whoop",
-            "galaxy fit", "huawei", "honor", "coros", "suunto", "hr", "heart"
+            "xiaomi", "mi band", "smart band", "redmi", "watch", "band", "tian",
+            "m22", "m23", "m24", "bhr", "amazfit", "zepp", "garmin", "polar",
+            "fitbit", "whoop", "galaxy fit", "huawei", "honor", "coros", "suunto", "hr", "heart"
         ).any { lower.contains(it) }
     }
 

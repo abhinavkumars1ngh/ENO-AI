@@ -563,6 +563,44 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     }
   }
 
+  Future<void> _verifyXiaomiInApp() async {
+    if (_xiaomiVerifyUrl.isEmpty) return;
+    setState(() {
+      _xiaomiBusy = true;
+      _xiaomiMessage = 'Opening Xiaomi 2FA verification inside ENO...';
+    });
+    try {
+      final res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+        'xiaomiVerifyInApp',
+        {
+          'url': _xiaomiVerifyUrl,
+          'username': _xiaomiUserCtrl.text.trim(),
+          'password': _xiaomiPassCtrl.text,
+          'region': _xiaomiRegion,
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = (res?['message'] as String?) ?? '';
+        _xiaomiVerifyUrl = (res?['verificationUrl'] as String?) ?? '';
+        if (res?['ok'] == true) {
+          _xiaomiPassCtrl.clear();
+          _xiaomiVerifyUrl = '';
+        }
+      });
+      if (res?['ok'] == true) {
+        await _load();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = 'Could not complete Xiaomi 2FA verification.';
+      });
+    }
+  }
+
   Future<void> _syncXiaomi() async {
     setState(() {
       _xiaomiBusy = true;
@@ -1277,7 +1315,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                     ),
                     title: Text('${d['name'] ?? 'Device'}'),
                     subtitle: Text(
-                      '${d['address'] ?? ''}${d['bonded'] == true ? ' · Paired' : ''}',
+                      '${d['address'] ?? ''}'
+                      '${d['connectedNow'] == true ? ' · Connected BLE' : (d['bonded'] == true ? ' · Paired' : '')}',
                     ),
                     trailing: FilledButton.tonal(
                       onPressed: _bleBusy
@@ -1471,16 +1510,10 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 ],
                 if (_xiaomiVerifyUrl.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      unawaited(
-                        _androidToolsChannel.invokeMethod<bool>('openUrl', {
-                          'url': _xiaomiVerifyUrl,
-                        }),
-                      );
-                    },
+                  FilledButton.tonalIcon(
+                    onPressed: _xiaomiBusy ? null : _verifyXiaomiInApp,
                     icon: const Icon(Icons.verified_user_outlined, size: 18),
-                    label: const Text('Open Xiaomi 2FA Verification'),
+                    label: const Text('Verify in ENO (2FA)'),
                   ),
                 ],
                 const SizedBox(height: 10),

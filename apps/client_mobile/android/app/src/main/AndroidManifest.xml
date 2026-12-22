@@ -208,6 +208,11 @@
                 android:value="User-enabled interactive floating companion bear overlay" />
         </service>
 
+        <activity
+            android:name=".EnoXiaomiVerifyActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

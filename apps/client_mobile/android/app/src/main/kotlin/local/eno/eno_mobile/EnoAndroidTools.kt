@@ -87,10 +87,19 @@ class EnoAndroidTools(private val activity: Activity) {
     private val healthPermCode = 8403
     private val calendarSheetPermCode = 8404
     private val blePermCode = 8405
+    private val xiaomiVerifyCode = 8406
 
     private var pendingCalendarRead: MethodChannel.Result? = null
     private var pendingCalendarWrite: Pair<MethodCall, MethodChannel.Result>? = null
     private var pendingBlePermResult: MethodChannel.Result? = null
+    private var pendingXiaomiVerify: PendingXiaomiVerify? = null
+
+    private data class PendingXiaomiVerify(
+        val username: String,
+        val password: String,
+        val region: String,
+        val result: MethodChannel.Result,
+    )
     private var pendingLaunchTab: String? = null
     private var pendingLaunchEventId: Long? = null
 
@@ -351,6 +360,28 @@ class EnoAndroidTools(private val activity: Activity) {
                             safeSuccess(result, res)
                         }
                     }
+                    "xiaomiVerifyInApp" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val user = call.argument<String>("username") ?: ""
+                        val pass = call.argument<String>("password") ?: ""
+                        val region = call.argument<String>("region") ?: "sg"
+                        pendingXiaomiVerify?.let {
+                            safeSuccess(it.result, mapOf("ok" to false, "message" to "Verification superseded."))
+                        }
+                        pendingXiaomiVerify = PendingXiaomiVerify(user, pass, region, result)
+                        try {
+                            val intent = Intent(activity, EnoXiaomiVerifyActivity::class.java).apply {
+                                putExtra(EnoXiaomiVerifyActivity.EXTRA_URL, url)
+                                putExtra(EnoXiaomiVerifyActivity.EXTRA_DEVICE_ID, xiaomiClient.getOrCreateDeviceId())
+                                putExtra(EnoXiaomiVerifyActivity.EXTRA_COOKIES, xiaomiClient.getLastAuthCookieHeader())
+                            }
+                            @Suppress("DEPRECATION")
+                            activity.startActivityForResult(intent, xiaomiVerifyCode)
+                        } catch (t: Throwable) {
+                            pendingXiaomiVerify = null
+                            safeSuccess(result, mapOf("ok" to false, "message" to "Could not open 2FA screen: ${t.message}"))
+                        }
+                    }
                     "xiaomiConnectToken" -> {
                         val uid = call.argument<String>("userId") ?: ""
                         val tok = call.argument<String>("serviceToken") ?: ""
@@ -441,6 +472,29 @@ class EnoAndroidTools(private val activity: Activity) {
             return true
         }
         return false
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != xiaomiVerifyCode) return false
+        val pending = pendingXiaomiVerify ?: return true
+        pendingXiaomiVerify = null
+        val cookies = data?.getStringExtra(EnoXiaomiVerifyActivity.RESULT_COOKIES).orEmpty()
+        if (resultCode != Activity.RESULT_OK && cookies.isBlank()) {
+            safeSuccess(pending.result, mapOf("ok" to false, "message" to "2FA verification cancelled."))
+            return true
+        }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                xiaomiClient.completeLoginWithWebCookies(
+                    cookieHeader = cookies,
+                    username = pending.username,
+                    password = pending.password,
+                    region = pending.region,
+                )
+            }
+            safeSuccess(pending.result, res)
+        }
+        return true
     }
 
     private fun handleRequestCalendarPermissions(result: MethodChannel.Result) {
