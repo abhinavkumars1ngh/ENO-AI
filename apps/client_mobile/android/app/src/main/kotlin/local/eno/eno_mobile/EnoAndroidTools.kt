@@ -603,6 +603,18 @@ class EnoAndroidTools(private val activity: Activity) {
         }
     }
 
+    private fun friendlyHealthSource(pkg: String): String = when {
+        pkg.contains("mi.health", ignoreCase = true) ||
+            pkg.contains("xiaomi.wearable", ignoreCase = true) ||
+            pkg.contains("xiaomi.hm.health", ignoreCase = true) -> "Mi Fitness"
+        pkg.contains("shealth", ignoreCase = true) -> "Samsung Health"
+        pkg.contains("apps.fitness", ignoreCase = true) -> "Google Fit"
+        pkg.contains("fitbit", ignoreCase = true) -> "Fitbit"
+        pkg.contains("garmin", ignoreCase = true) -> "Garmin Connect"
+        pkg.contains("zepp", ignoreCase = true) || pkg.contains("huami", ignoreCase = true) -> "Zepp"
+        else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+
     private suspend fun collectFullHealthData(
         client: HealthConnectClient,
         granted: Set<String>,
@@ -610,9 +622,11 @@ class EnoAndroidTools(private val activity: Activity) {
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val startOfDay = LocalDate.now(zone).atStartOfDay(zone).toInstant()
-        val last24h = now.minus(24, ChronoUnit.HOURS)
+        val last36h = now.minus(36, ChronoUnit.HOURS)
         val last7d = now.minus(7, ChronoUnit.DAYS)
         val last30d = now.minus(30, ChronoUnit.DAYS)
+        val sources = linkedSetOf<String>()
+        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
 
         // 1. Activity (today)
         var steps = 0
@@ -649,10 +663,12 @@ class EnoAndroidTools(private val activity: Activity) {
                 activeCalories = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.roundToInt() ?: 0
                 distanceKm = ((agg[DistanceRecord.DISTANCE_TOTAL]?.inKilometers ?: 0.0) * 100.0).roundToInt() / 100.0
                 floors = ((agg[FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL] ?: 0.0) * 10.0).roundToInt() / 10.0
+                agg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
             }
-        } catch (_: Throwable) {}
+        } catch (t: Throwable) {
+            android.util.Log.w("ENO_HEALTH", "Activity aggregate failed: ${t.message}")
+        }
 
-        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
         val workouts = mutableListOf<Map<String, Any?>>()
         if (granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
             try {
@@ -660,9 +676,12 @@ class EnoAndroidTools(private val activity: Activity) {
                     ReadRecordsRequest(
                         recordType = ExerciseSessionRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                        ascendingOrder = false,
+                        pageSize = 30,
                     )
                 ).records
                 for (rec in sessions) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
                     val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().coerceAtLeast(1).toInt()
                     workouts.add(
                         mapOf(
@@ -672,25 +691,72 @@ class EnoAndroidTools(private val activity: Activity) {
                         )
                     )
                 }
-            } catch (_: Throwable) {}
+            } catch (t: Throwable) {
+                android.util.Log.w("ENO_HEALTH", "Workouts read failed: ${t.message}")
+            }
         }
 
-        // 2. Sleep (last 24h)
+        // 2. Sleep (last 36h — covers last night even when checked in the evening,
+        // and uses Health Connect's deduplicating aggregate API + stage breakdown)
         var sleepMinutes = 0
+        var sleepDetail: String? = null
         if (granted.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))) {
             try {
+                val sleepAgg = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(last36h, now),
+                    )
+                )
+                sleepMinutes = sleepAgg[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()?.toInt() ?: 0
+                sleepAgg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
+
                 val sleeps = client.readRecords(
                     ReadRecordsRequest(
                         recordType = SleepSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(last24h, now),
+                        timeRangeFilter = TimeRangeFilter.between(last36h, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
                     )
                 ).records
-                sleepMinutes = sleeps.sumOf { Duration.between(it.startTime, it.endTime).toMinutes().coerceAtLeast(0L) }.toInt()
-            } catch (_: Throwable) {}
+                for (s in sleeps) {
+                    sources.add(friendlyHealthSource(s.metadata.dataOrigin.packageName))
+                }
+                val latestSleep = sleeps.firstOrNull()
+                if (sleepMinutes <= 0 && latestSleep != null) {
+                    sleepMinutes = Duration.between(latestSleep.startTime, latestSleep.endTime)
+                        .toMinutes().coerceAtLeast(0L).toInt()
+                }
+                if (latestSleep != null && latestSleep.stages.isNotEmpty()) {
+                    var deepMin = 0L
+                    var remMin = 0L
+                    var lightMin = 0L
+                    for (st in latestSleep.stages) {
+                        val m = Duration.between(st.startTime, st.endTime).toMinutes().coerceAtLeast(0L)
+                        when (st.stage) {
+                            SleepSessionRecord.STAGE_TYPE_DEEP -> deepMin += m
+                            SleepSessionRecord.STAGE_TYPE_REM -> remMin += m
+                            SleepSessionRecord.STAGE_TYPE_LIGHT -> lightMin += m
+                        }
+                    }
+                    val stageBits = mutableListOf<String>()
+                    if (deepMin > 0) stageBits.add("Deep ${deepMin}m")
+                    if (remMin > 0) stageBits.add("REM ${remMin}m")
+                    if (lightMin > 0) stageBits.add("Light ${lightMin}m")
+                    if (stageBits.isNotEmpty()) sleepDetail = stageBits.joinToString(" · ")
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("ENO_HEALTH", "Sleep read failed: ${t.message}")
+            }
         }
 
-        // 3. Vitals (latest 7d)
+        // 3. Vitals — ALWAYS query ascendingOrder = false (newest first!) so
+        // continuous 1-minute Mi Fitness HR never gets stuck on 7-day-old records.
         var heartRateBpm: Int? = null
+        var heartRateAt: String? = null
+        var heartRateMin: Int? = null
+        var heartRateMax: Int? = null
+        var heartRateAvg: Int? = null
         var restingHrBpm: Int? = null
         var hrvMs: Int? = null
         var spo2Pct: Int? = null
@@ -701,53 +767,159 @@ class EnoAndroidTools(private val activity: Activity) {
 
         if (granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
             try {
-                val recs = client.readRecords(ReadRecordsRequest(HeartRateRecord::class, TimeRangeFilter.between(last7d, now))).records
-                val lastSample = recs.lastOrNull()?.samples?.lastOrNull()
-                if (lastSample != null) heartRateBpm = lastSample.beatsPerMinute.toInt()
-            } catch (_: Throwable) {}
+                // Aggregate today's continuous HR (handles thousands of Mi Fitness samples cleanly)
+                val hrAgg = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(
+                            HeartRateRecord.BPM_MIN,
+                            HeartRateRecord.BPM_MAX,
+                            HeartRateRecord.BPM_AVG,
+                        ),
+                        timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                    )
+                )
+                heartRateMin = hrAgg[HeartRateRecord.BPM_MIN]?.toInt()
+                heartRateMax = hrAgg[HeartRateRecord.BPM_MAX]?.toInt()
+                heartRateAvg = hrAgg[HeartRateRecord.BPM_AVG]?.toInt()
+                hrAgg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
+
+                // Read newest HR records (descending) to get the exact latest sample + timestamp
+                val recs = client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 50,
+                    )
+                ).records
+                var newestSample: HeartRateRecord.Sample? = null
+                for (r in recs) {
+                    sources.add(friendlyHealthSource(r.metadata.dataOrigin.packageName))
+                    val candidate = r.samples.maxByOrNull { it.time }
+                    if (candidate != null && (newestSample == null || candidate.time.isAfter(newestSample.time))) {
+                        newestSample = candidate
+                    }
+                }
+                if (newestSample != null) {
+                    heartRateBpm = newestSample.beatsPerMinute.toInt()
+                    heartRateAt = fmt.format(Date.from(newestSample.time))
+                } else if (heartRateAvg != null) {
+                    heartRateBpm = heartRateAvg
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("ENO_HEALTH", "HeartRate read failed: ${t.message}")
+            }
         }
         if (granted.contains(HealthPermission.getReadPermission(RestingHeartRateRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(RestingHeartRateRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) restingHrBpm = rec.beatsPerMinute.toInt()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        RestingHeartRateRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    restingHrBpm = rec.beatsPerMinute.toInt()
+                }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(HeartRateVariabilityRmssdRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) hrvMs = rec.heartRateVariabilityMillis.roundToInt()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        HeartRateVariabilityRmssdRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    hrvMs = rec.heartRateVariabilityMillis.roundToInt()
+                }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(OxygenSaturationRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) spo2Pct = rec.percentage.value.roundToInt()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        OxygenSaturationRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    spo2Pct = rec.percentage.value.roundToInt()
+                }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(BloodPressureRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(BloodPressureRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        BloodPressureRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
                 if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
                     bloodPressure = "${rec.systolic.inMillimetersOfMercury.roundToInt()}/${rec.diastolic.inMillimetersOfMercury.roundToInt()} mmHg"
                 }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(BloodGlucoseRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(BloodGlucoseRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) bloodGlucoseMmol = (rec.level.inMillimolesPerLiter * 10.0).roundToInt() / 10.0
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        BloodGlucoseRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    bloodGlucoseMmol = (rec.level.inMillimolesPerLiter * 10.0).roundToInt() / 10.0
+                }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(RespiratoryRateRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(RespiratoryRateRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) respiratoryRate = (rec.rate * 10.0).roundToInt() / 10.0
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        RespiratoryRateRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    respiratoryRate = (rec.rate * 10.0).roundToInt() / 10.0
+                }
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(BodyTemperatureRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(BodyTemperatureRecord::class, TimeRangeFilter.between(last7d, now))).records.lastOrNull()
-                if (rec != null) bodyTempC = (rec.temperature.inCelsius * 10.0).roundToInt() / 10.0
+                val rec = client.readRecords(
+                    ReadRecordsRequest(
+                        BodyTemperatureRecord::class,
+                        TimeRangeFilter.between(last7d, now),
+                        ascendingOrder = false,
+                        pageSize = 10,
+                    )
+                ).records.firstOrNull()
+                if (rec != null) {
+                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    bodyTempC = (rec.temperature.inCelsius * 10.0).roundToInt() / 10.0
+                }
             } catch (_: Throwable) {}
         }
 
@@ -773,34 +945,42 @@ class EnoAndroidTools(private val activity: Activity) {
             } catch (_: Throwable) {}
         }
 
-        // 5. Body Measurements (latest 30d)
+        // 5. Body Measurements (latest 30d, newest first)
         var weightKg: Double? = null
         var heightCm: Int? = null
         var bodyFatPct: Double? = null
         if (granted.contains(HealthPermission.getReadPermission(WeightRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(WeightRecord::class, TimeRangeFilter.between(last30d, now))).records.lastOrNull()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(WeightRecord::class, TimeRangeFilter.between(last30d, now), ascendingOrder = false, pageSize = 5)
+                ).records.firstOrNull()
                 if (rec != null) weightKg = (rec.weight.inKilograms * 10.0).roundToInt() / 10.0
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(HeightRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(HeightRecord::class, TimeRangeFilter.between(last30d, now))).records.lastOrNull()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(HeightRecord::class, TimeRangeFilter.between(last30d, now), ascendingOrder = false, pageSize = 5)
+                ).records.firstOrNull()
                 if (rec != null) heightCm = (rec.height.inMeters * 100.0).roundToInt()
             } catch (_: Throwable) {}
         }
         if (granted.contains(HealthPermission.getReadPermission(BodyFatRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(BodyFatRecord::class, TimeRangeFilter.between(last30d, now))).records.lastOrNull()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(BodyFatRecord::class, TimeRangeFilter.between(last30d, now), ascendingOrder = false, pageSize = 5)
+                ).records.firstOrNull()
                 if (rec != null) bodyFatPct = (rec.percentage.value * 10.0).roundToInt() / 10.0
             } catch (_: Throwable) {}
         }
 
-        // 6. Cycle Tracking (latest 30d)
+        // 6. Cycle Tracking (latest 30d, newest first)
         var cycleNote: String? = null
         if (granted.contains(HealthPermission.getReadPermission(MenstruationPeriodRecord::class))) {
             try {
-                val rec = client.readRecords(ReadRecordsRequest(MenstruationPeriodRecord::class, TimeRangeFilter.between(last30d, now))).records.lastOrNull()
+                val rec = client.readRecords(
+                    ReadRecordsRequest(MenstruationPeriodRecord::class, TimeRangeFilter.between(last30d, now), ascendingOrder = false, pageSize = 5)
+                ).records.firstOrNull()
                 if (rec != null) {
                     val dFmt = SimpleDateFormat("MMM d", Locale.getDefault())
                     cycleNote = "Last logged period: ${dFmt.format(Date.from(rec.startTime))} – ${dFmt.format(Date.from(rec.endTime))}"
@@ -819,11 +999,16 @@ class EnoAndroidTools(private val activity: Activity) {
         parts.add("Activity (today): ${actParts.joinToString(", ")}")
 
         if (sleepMinutes > 0) {
-            parts.add("Sleep (last 24h): ${sleepMinutes / 60}h ${sleepMinutes % 60}m")
+            val st = if (sleepDetail != null) " ($sleepDetail)" else ""
+            parts.add("Sleep (last night): ${sleepMinutes / 60}h ${sleepMinutes % 60}m$st")
         }
 
         val vitalParts = mutableListOf<String>()
-        if (heartRateBpm != null) vitalParts.add("HR $heartRateBpm bpm")
+        if (heartRateBpm != null) {
+            val at = if (heartRateAt != null) " at $heartRateAt" else ""
+            val range = if (heartRateMin != null && heartRateMax != null) " (today $heartRateMin–$heartRateMax bpm, avg ${heartRateAvg ?: heartRateBpm})" else ""
+            vitalParts.add("HR $heartRateBpm bpm$at$range")
+        }
         if (restingHrBpm != null) vitalParts.add("Resting HR $restingHrBpm bpm")
         if (hrvMs != null) vitalParts.add("HRV $hrvMs ms")
         if (spo2Pct != null) vitalParts.add("SpO2 $spo2Pct%")
@@ -845,6 +1030,7 @@ class EnoAndroidTools(private val activity: Activity) {
         if (bodyParts.isNotEmpty()) parts.add("Body: ${bodyParts.joinToString(", ")}")
 
         if (cycleNote != null) parts.add("Cycle: $cycleNote")
+        if (sources.isNotEmpty()) parts.add("Sources: ${sources.joinToString(", ")}")
 
         return mapOf(
             "sdkAvailable" to true,
@@ -855,7 +1041,12 @@ class EnoAndroidTools(private val activity: Activity) {
             "distanceKm" to distanceKm,
             "floors" to floors,
             "sleepMinutes" to sleepMinutes,
+            "sleepDetail" to sleepDetail,
             "heartRateBpm" to heartRateBpm,
+            "heartRateAt" to heartRateAt,
+            "heartRateMin" to heartRateMin,
+            "heartRateMax" to heartRateMax,
+            "heartRateAvg" to heartRateAvg,
             "restingHrBpm" to restingHrBpm,
             "hrvMs" to hrvMs,
             "spo2Pct" to spo2Pct,
@@ -873,6 +1064,7 @@ class EnoAndroidTools(private val activity: Activity) {
             "bodyFatPct" to bodyFatPct,
             "cycleNote" to cycleNote,
             "workouts" to workouts,
+            "dataSources" to sources.toList(),
             "summaryText" to "Google Health Connect:\n- " + parts.joinToString("\n- "),
             "message" to "",
         )

@@ -399,7 +399,12 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final distanceKm = (_data['distanceKm'] as num?)?.toDouble() ?? 0.0;
     final floors = (_data['floors'] as num?)?.toDouble() ?? 0.0;
     final sleepMinutes = (_data['sleepMinutes'] as int?) ?? 0;
+    final sleepDetail = _data['sleepDetail'] as String?;
     final heartRateBpm = _data['heartRateBpm'] as int?;
+    final heartRateAt = _data['heartRateAt'] as String?;
+    final heartRateMin = _data['heartRateMin'] as int?;
+    final heartRateMax = _data['heartRateMax'] as int?;
+    final heartRateAvg = _data['heartRateAvg'] as int?;
     final restingHrBpm = _data['restingHrBpm'] as int?;
     final hrvMs = _data['hrvMs'] as int?;
     final spo2Pct = _data['spo2Pct'] as int?;
@@ -416,12 +421,27 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final heightCm = _data['heightCm'] as int?;
     final bodyFatPct = (_data['bodyFatPct'] as num?)?.toDouble();
     final cycleNote = _data['cycleNote'] as String?;
+    final dataSources = ((_data['dataSources'] as List?) ?? const [])
+        .map((e) => '$e')
+        .where((e) => e.isNotEmpty)
+        .toList();
 
     final stepGoal = 10000;
     final progress = (steps / stepGoal).clamp(0.0, 1.0);
 
     final vitalChips = <Widget>[
-      if (heartRateBpm != null) _metricPill(context, 'Heart rate', '$heartRateBpm bpm'),
+      if (heartRateBpm != null)
+        _metricPill(
+          context,
+          heartRateAt != null ? 'Heart rate · $heartRateAt' : 'Heart rate',
+          '$heartRateBpm bpm',
+        ),
+      if (heartRateMin != null && heartRateMax != null)
+        _metricPill(
+          context,
+          'HR today (continuous)',
+          '$heartRateMin–$heartRateMax bpm${heartRateAvg != null ? ' · avg $heartRateAvg' : ''}',
+        ),
       if (restingHrBpm != null) _metricPill(context, 'Resting HR', '$restingHrBpm bpm'),
       if (hrvMs != null) _metricPill(context, 'HRV', '$hrvMs ms'),
       if (spo2Pct != null) _metricPill(context, 'SpO2', '$spo2Pct%'),
@@ -439,8 +459,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
       if (sleepMinutes > 0)
         _metricPill(
           context,
-          'Sleep (24h)',
-          '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m',
+          'Sleep (last night)',
+          '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m${sleepDetail != null ? ' · $sleepDetail' : ''}',
         ),
       if (waterMl > 0) _metricPill(context, 'Water', '$waterMl mL'),
       if (intakeKcal > 0)
@@ -650,6 +670,37 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                         '${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min',
                       ),
                     ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dataSources.isNotEmpty
+                            ? 'Health Connect sources: ${dataSources.join(' · ')}'
+                            : 'No Health Connect records found yet',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (!dataSources.any((s) => s.toLowerCase().contains('mi fitness'))) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Using Mi Fitness? Open Mi Fitness → Profile → Third-party data → Health Connect → Connect & Allow all, then pull down to sync your band and tap Refresh here.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ],
           ),
