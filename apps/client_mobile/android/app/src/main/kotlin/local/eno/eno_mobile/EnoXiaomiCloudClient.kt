@@ -429,6 +429,91 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
         )
     }
 
+    fun fetchHistoryDays(days: Int): Map<String, Map<String, Any?>> {
+        val userId = prefs.getString("user_id", null)
+        val serviceToken = prefs.getString("service_token", null)
+        val ssecurity = prefs.getString("ssecurity", null)
+        val region = prefs.getString("region", "sg") ?: "sg"
+        if (userId.isNullOrBlank() || serviceToken.isNullOrBlank() || ssecurity.isNullOrBlank()) {
+            return emptyMap()
+        }
+
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val startDate = today.minusDays((days - 1).coerceAtLeast(0).toLong())
+        val startSec = startDate.atStartOfDay(zone).toEpochSecond()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val baseHost = regionHost(region)
+
+        val stepsByDay = mutableMapOf<String, Int>()
+        val calByDay = mutableMapOf<String, Int>()
+        val distByDay = mutableMapOf<String, Int>()
+        val sleepByDay = mutableMapOf<String, Int>()
+        val hrByDay = mutableMapOf<String, MutableList<Int>>()
+
+        for (key in listOf("steps", "heart_rate", "sleep")) {
+            try {
+                val payload = JSONObject().apply {
+                    put("start_time", startSec)
+                    put("end_time", nowSec)
+                    put("key", key)
+                }.toString()
+                val resp = signedHealthPost(
+                    host = baseHost,
+                    path = "/app/v1/data/get_fitness_data_by_time",
+                    dataJson = payload,
+                    userId = userId,
+                    serviceToken = serviceToken,
+                    ssecurity = ssecurity,
+                )
+                val root = JSONObject(resp)
+                if (root.optInt("code", -1) != 0) continue
+                val list = root.optJSONObject("result")?.optJSONArray("data_list") ?: continue
+
+                for (i in 0 until list.length()) {
+                    val item = list.optJSONObject(i) ?: continue
+                    val ts = item.optLong("time", 0L)
+                    if (ts <= 0L) continue
+                    val dayKey = java.time.Instant.ofEpochSecond(ts).atZone(zone).toLocalDate().toString()
+                    val valStr = item.optString("value", "")
+                    val v = runCatching { JSONObject(valStr) }.getOrNull() ?: item
+
+                    when (key) {
+                        "steps" -> {
+                            stepsByDay[dayKey] = (stepsByDay[dayKey] ?: 0) + v.optInt("steps", 0)
+                            calByDay[dayKey] = (calByDay[dayKey] ?: 0) + v.optInt("calories", 0)
+                            distByDay[dayKey] = (distByDay[dayKey] ?: 0) + v.optInt("distance", 0)
+                        }
+                        "sleep" -> {
+                            val dur = v.optInt("duration", v.optInt("total_duration", 0))
+                            if (dur > 0) sleepByDay[dayKey] = (sleepByDay[dayKey] ?: 0) + dur
+                        }
+                        "heart_rate" -> {
+                            val bpm = v.optInt("bpm", 0)
+                            if (bpm in 25..240) {
+                                hrByDay.getOrPut(dayKey) { mutableListOf() }.add(bpm)
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Xiaomi history ($key) failed: ${t.message}")
+            }
+        }
+
+        val allDays = (stepsByDay.keys + sleepByDay.keys + hrByDay.keys)
+        return allDays.associateWith { d ->
+            val hrs = hrByDay[d]
+            mapOf(
+                "steps" to (stepsByDay[d] ?: 0),
+                "activeCalories" to (calByDay[d] ?: 0),
+                "distanceMeters" to (distByDay[d] ?: 0),
+                "sleepMinutes" to (sleepByDay[d] ?: 0),
+                "heartRateAvg" to (if (!hrs.isNullOrEmpty()) hrs.average().toInt() else null),
+            )
+        }
+    }
+
     fun disconnect() {
         prefs.edit().clear().apply()
     }

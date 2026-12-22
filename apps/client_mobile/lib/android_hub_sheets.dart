@@ -306,7 +306,14 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   Map<String, dynamic> _data = const {};
   String _message = '';
   List<Map<String, dynamic>> _workouts = const [];
-  int _tabIndex = 0; // 0 = Overview, 1 = Connections
+  int _tabIndex = 0; // 0 = Today, 1 = History, 2 = Connections
+
+  // Multi-day history state
+  int _historyDays = 7;
+  bool _historyLoading = false;
+  bool _historyLoadedOnce = false;
+  Map<String, dynamic> _historyData = const {};
+  String _historyMessage = '';
 
   // Direct BLE state
   bool _bleScanning = false;
@@ -422,6 +429,45 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
       });
     } catch (_) {}
     await _load();
+    if (_historyLoadedOnce) {
+      await _loadHistory(_historyDays);
+    }
+  }
+
+  Future<void> _loadHistory(int days) async {
+    setState(() {
+      _historyDays = days;
+      _historyLoading = true;
+      _historyMessage = '';
+    });
+    try {
+      final raw = widget.loaderOverride != null
+          ? const <String, dynamic>{
+              'ok': true,
+              'daysCount': 7,
+              'days': <Map<String, dynamic>>[],
+              'workouts': <Map<String, dynamic>>[],
+              'totals': <String, dynamic>{},
+            }
+          : await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+              'getHealthHistory',
+              {'days': days},
+            );
+      if (!mounted) return;
+      setState(() {
+        _historyData = raw ?? const {};
+        _historyLoadedOnce = true;
+        _historyLoading = false;
+        _historyMessage = (raw?['message'] as String?) ?? '';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _historyLoading = false;
+        _historyLoadedOnce = true;
+        _historyMessage = 'Could not load fitness history right now.';
+      });
+    }
   }
 
   Future<void> _scanBle() async {
@@ -776,7 +822,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
           ),
           const SizedBox(height: 12),
           FilledButton.icon(
-            onPressed: () => setState(() => _tabIndex = 1),
+            onPressed: () => setState(() => _tabIndex = 2),
             icon: const Icon(Icons.hub_outlined),
             label: const Text('Open Connections'),
           ),
@@ -804,7 +850,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 label: const Text('Connect Google Health'),
               ),
               OutlinedButton.icon(
-                onPressed: () => setState(() => _tabIndex = 1),
+                onPressed: () => setState(() => _tabIndex = 2),
                 icon: const Icon(Icons.bluetooth),
                 label: const Text('BLE Band & Xiaomi Cloud'),
               ),
@@ -1149,12 +1195,281 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 ),
               ),
               TextButton(
-                onPressed: () => setState(() => _tabIndex = 1),
+                onPressed: () => setState(() => _tabIndex = 2),
                 child: const Text('Connections'),
               ),
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryTab(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final daysList = ((_historyData['days'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final workouts = ((_historyData['workouts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final totalsRaw = _historyData['totals'];
+    final totals = totalsRaw is Map
+        ? Map<String, dynamic>.from(totalsRaw)
+        : const <String, dynamic>{};
+
+    final totalSteps = (totals['totalSteps'] as int?) ?? 0;
+    final avgSteps = (totals['avgSteps'] as int?) ?? 0;
+    final totalActiveCal = (totals['totalActiveCalories'] as int?) ?? 0;
+    final totalDistKm = (totals['totalDistanceKm'] as num?)?.toDouble() ?? 0.0;
+    final avgSleepMin = (totals['avgSleepMinutes'] as int?) ?? 0;
+    final avgHr = totals['avgHeartRate'] as int?;
+    final activeDays = (totals['activeDays'] as int?) ?? 0;
+
+    final maxDaySteps = daysList.fold<int>(
+      1,
+      (prev, d) => ((d['steps'] as int?) ?? 0) > prev ? ((d['steps'] as int?) ?? 0) : prev,
+    );
+    final recordedDays = daysList.where((d) {
+      return ((d['steps'] as int?) ?? 0) > 0 ||
+          ((d['sleepMinutes'] as int?) ?? 0) > 0 ||
+          d['heartRateAvg'] != null ||
+          ((d['workoutsCount'] as int?) ?? 0) > 0;
+    }).toList().reversed.toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Range selector: 7 Days | 30 Days | 90 Days
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final range in const [
+              (7, '7 Days'),
+              (30, '30 Days'),
+              (90, '90 Days'),
+            ])
+              ChoiceChip(
+                label: Text(range.$2),
+                selected: _historyDays == range.$1,
+                onSelected: (_) => _loadHistory(range.$1),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_historyLoading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else ...[
+          if (_historyMessage.isNotEmpty) ...[
+            Text(
+              _historyMessage,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.error),
+            ),
+            const SizedBox(height: 8),
+          ],
+          // Period summary metrics
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _metricPill(context, 'Total steps ($_historyDays d)', '$totalSteps'),
+              _metricPill(context, 'Daily avg', '$avgSteps / day'),
+              if (totalActiveCal > 0)
+                _metricPill(context, 'Active kcal', '$totalActiveCal kcal'),
+              if (totalDistKm > 0)
+                _metricPill(context, 'Distance', '$totalDistKm km'),
+              if (avgSleepMin > 0)
+                _metricPill(
+                  context,
+                  'Avg sleep',
+                  '${avgSleepMin ~/ 60}h ${avgSleepMin % 60}m',
+                ),
+              if (avgHr != null) _metricPill(context, 'Avg HR', '$avgHr bpm'),
+              _metricPill(context, 'Active days', '$activeDays / $_historyDays'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Daily Steps Bar Chart
+          if (daysList.isNotEmpty) ...[
+            Text(
+              'Steps trend (last $_historyDays days)',
+              style: Theme.of(
+                context,
+              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
+              ),
+              child: SizedBox(
+                height: 126,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  reverse: true,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (final d in daysList) ...[
+                        Builder(
+                          builder: (_) {
+                            final s = (d['steps'] as int?) ?? 0;
+                            final h = maxDaySteps > 0
+                                ? (s / maxDaySteps).clamp(0.0, 1.0) * 76.0
+                                : 0.0;
+                            final shortLbl = (d['shortLabel'] as String?) ?? '';
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  if (s > 0)
+                                    Text(
+                                      s >= 1000
+                                          ? '${(s / 1000).toStringAsFixed(1)}k'
+                                          : '$s',
+                                      style: Theme.of(context).textTheme.labelSmall
+                                          ?.copyWith(fontSize: 9.5),
+                                    ),
+                                  const SizedBox(height: 3),
+                                  Container(
+                                    width: _historyDays <= 7 ? 24 : 14,
+                                    height: s > 0 ? h.clamp(6.0, 76.0) : 3.0,
+                                    decoration: BoxDecoration(
+                                      color: s > 0
+                                          ? cs.primary
+                                          : cs.outlineVariant.withValues(alpha: 0.45),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    shortLbl,
+                                    style: Theme.of(context).textTheme.labelSmall
+                                        ?.copyWith(
+                                          fontSize: 9.5,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          // Daily recorded log (newest first)
+          Text(
+            'Recorded days (${recordedDays.length})',
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          if (recordedDays.isEmpty)
+            Text(
+              'No recorded days found in the last $_historyDays days for the selected source. Try switching Data Source to "All" or connect Xiaomi Cloud.',
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+            )
+          else
+            for (final d in recordedDays.take(30)) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            (d['label'] as String?) ?? '${d['date'] ?? ''}',
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        Text(
+                          '${d['steps'] ?? 0} steps',
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
+                                color: cs.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 2,
+                      children: [
+                        if (((d['activeCalories'] as int?) ?? 0) > 0)
+                          Text(
+                            '${d['activeCalories']} kcal',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        if (((d['distanceKm'] as num?)?.toDouble() ?? 0.0) > 0)
+                          Text(
+                            '${d['distanceKm']} km',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        if (((d['sleepMinutes'] as int?) ?? 0) > 0)
+                          Text(
+                            'Sleep ${(d['sleepMinutes'] as int) ~/ 60}h ${(d['sleepMinutes'] as int) % 60}m',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        if (d['heartRateAvg'] != null)
+                          Text(
+                            'HR ${d['heartRateMin'] ?? d['heartRateAvg']}–${d['heartRateMax'] ?? d['heartRateAvg']} (avg ${d['heartRateAvg']}) bpm',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          if (workouts.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Workouts in last $_historyDays days (${workouts.length})',
+              style: Theme.of(
+                context,
+              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            for (final w in workouts.take(20))
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.fitness_center, size: 18),
+                title: Text((w['title'] as String?) ?? 'Workout'),
+                subtitle: Text('${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min'),
+              ),
+          ],
+        ],
       ],
     );
   }
@@ -1679,7 +1994,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                     icon: Icons.favorite_outline,
                     label: 'Health Connect',
                     active: _granted,
-                    onTap: () => setState(() => _tabIndex = 1),
+                    onTap: () => setState(() => _tabIndex = 2),
                   ),
                   _statusBadge(
                     context,
@@ -1688,14 +2003,14 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                         ? '${_bleData['deviceName'] ?? 'BLE Band'}'
                         : 'BLE Band',
                     active: bleConnected,
-                    onTap: () => setState(() => _tabIndex = 1),
+                    onTap: () => setState(() => _tabIndex = 2),
                   ),
                   _statusBadge(
                     context,
                     icon: Icons.cloud_outlined,
                     label: xmConnected ? 'Xiaomi Cloud' : 'Xiaomi',
                     active: xmConnected,
-                    onTap: () => setState(() => _tabIndex = 1),
+                    onTap: () => setState(() => _tabIndex = 2),
                   ),
                 ],
               ),
@@ -1706,18 +2021,29 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   segments: const [
                     ButtonSegment(
                       value: 0,
-                      icon: Icon(Icons.insights_outlined, size: 18),
-                      label: Text('Overview'),
+                      icon: Icon(Icons.today_outlined, size: 17),
+                      label: Text('Today'),
                     ),
                     ButtonSegment(
                       value: 1,
-                      icon: Icon(Icons.hub_outlined, size: 18),
+                      icon: Icon(Icons.bar_chart_outlined, size: 17),
+                      label: Text('History'),
+                    ),
+                    ButtonSegment(
+                      value: 2,
+                      icon: Icon(Icons.hub_outlined, size: 17),
                       label: Text('Connections'),
                     ),
                   ],
                   selected: {_tabIndex},
                   onSelectionChanged: (s) {
-                    if (s.isNotEmpty) setState(() => _tabIndex = s.first);
+                    if (s.isNotEmpty) {
+                      final next = s.first;
+                      setState(() => _tabIndex = next);
+                      if (next == 1 && !_historyLoadedOnce) {
+                        unawaited(_loadHistory(_historyDays));
+                      }
+                    }
                   },
                 ),
               ),
@@ -1729,6 +2055,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 )
               else if (_tabIndex == 0)
                 _buildOverviewTab(context)
+              else if (_tabIndex == 1)
+                _buildHistoryTab(context)
               else
                 _buildConnectionsTab(context),
             ],

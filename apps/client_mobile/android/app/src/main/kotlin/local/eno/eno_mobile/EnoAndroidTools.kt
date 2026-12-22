@@ -278,6 +278,10 @@ class EnoAndroidTools(private val activity: Activity) {
                     "addCalendarEvent" -> handleAddCalendarEvent(call, result)
                     "readHealth" -> handleReadHealth(result)
                     "getHealthSummary" -> handleGetHealthSummary(result)
+                    "getHealthHistory" -> {
+                        val days = (call.argument<Number>("days"))?.toInt() ?: 7
+                        handleGetHealthHistory(days.coerceIn(1, 180), result)
+                    }
                     "setHealthSource" -> {
                         val pkg = (call.argument<String>("packageName") ?: "").trim()
                         scope.launch {
@@ -1410,6 +1414,314 @@ class EnoAndroidTools(private val activity: Activity) {
             merged["summaryText"] = "ENO Fitness Summary:\n- " + summaryLines.joinToString("\n- ")
         }
         return merged
+    }
+
+    private fun handleGetHealthHistory(days: Int, result: MethodChannel.Result) {
+        scope.launch {
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    collectHealthHistory(days)
+                }
+                safeSuccess(result, payload)
+            } catch (t: Throwable) {
+                safeSuccess(
+                    result,
+                    mapOf(
+                        "ok" to false,
+                        "daysCount" to days,
+                        "days" to emptyList<Map<String, Any?>>(),
+                        "workouts" to emptyList<Map<String, Any?>>(),
+                        "totals" to emptyMap<String, Any?>(),
+                        "message" to "Could not load $days-day history (${t.javaClass.simpleName}).",
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun collectHealthHistory(days: Int): Map<String, Any?> {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val startDate = today.minusDays((days - 1).toLong())
+        val startInstant = startDate.atStartOfDay(zone).toInstant()
+        val endInstant = Instant.now()
+        val range = TimeRangeFilter.between(startInstant, endInstant)
+
+        val selectedPkg = activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+            .getString("selected_source_pkg", "")?.trim().orEmpty()
+        val hcFilter = if (selectedPkg.isNotEmpty() && !selectedPkg.startsWith("eno:")) {
+            setOf(DataOrigin(selectedPkg))
+        } else {
+            emptySet()
+        }
+
+        data class DayBucket(
+            val date: LocalDate,
+            var steps: Long = 0L,
+            var activeKcal: Double = 0.0,
+            var totalKcal: Double = 0.0,
+            var distanceMeters: Double = 0.0,
+            var sleepMinutes: Long = 0L,
+            val hrSamples: MutableList<Long> = mutableListOf(),
+            var workoutsCount: Int = 0,
+        )
+
+        val buckets = linkedMapOf<LocalDate, DayBucket>()
+        for (i in 0 until days) {
+            val d = startDate.plusDays(i.toLong())
+            buckets[d] = DayBucket(d)
+        }
+        val workoutsOut = mutableListOf<Map<String, Any?>>()
+        val dateFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+        val shortDayFmt = SimpleDateFormat("d MMM", Locale.getDefault())
+        val timeFmt = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
+
+        // 1. Read Google Health Connect multi-day records in parallel (unless user filtered exclusively to BLE/Xiaomi)
+        val allowHc = selectedPkg.isEmpty() || !selectedPkg.startsWith("eno:")
+        if (allowHc && HealthConnectClient.getSdkStatus(activity) == HealthConnectClient.SDK_AVAILABLE) {
+            val client = HealthConnectClient.getOrCreate(activity)
+            val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrElse { emptySet() }
+
+            if (granted.isNotEmpty()) {
+                coroutineScope {
+                    val stepsDef = async {
+                        if (HealthPermission.getReadPermission(StepsRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        StepsRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 2000,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val activeCalDef = async {
+                        if (HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        ActiveCaloriesBurnedRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 2000,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val totalCalDef = async {
+                        if (HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        TotalCaloriesBurnedRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 2000,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val distDef = async {
+                        if (HealthPermission.getReadPermission(DistanceRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        DistanceRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 2000,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val sleepDef = async {
+                        if (HealthPermission.getReadPermission(SleepSessionRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        SleepSessionRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 500,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val hrDef = async {
+                        if (HealthPermission.getReadPermission(HeartRateRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        HeartRateRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 2000,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+                    val workoutsDef = async {
+                        if (HealthPermission.getReadPermission(ExerciseSessionRecord::class) in granted) {
+                            runCatching {
+                                client.readRecords(
+                                    ReadRecordsRequest(
+                                        ExerciseSessionRecord::class,
+                                        timeRangeFilter = range,
+                                        dataOriginFilter = hcFilter,
+                                        ascendingOrder = false,
+                                        pageSize = 200,
+                                    )
+                                ).records
+                            }.getOrElse { emptyList() }
+                        } else emptyList()
+                    }
+
+                    for (r in stepsDef.await()) {
+                        val d = r.startTime.atZone(zone).toLocalDate()
+                        buckets[d]?.let { it.steps += r.count }
+                    }
+                    for (r in activeCalDef.await()) {
+                        val d = r.startTime.atZone(zone).toLocalDate()
+                        buckets[d]?.let { it.activeKcal += r.energy.inKilocalories }
+                    }
+                    for (r in totalCalDef.await()) {
+                        val d = r.startTime.atZone(zone).toLocalDate()
+                        buckets[d]?.let { it.totalKcal += r.energy.inKilocalories }
+                    }
+                    for (r in distDef.await()) {
+                        val d = r.startTime.atZone(zone).toLocalDate()
+                        buckets[d]?.let { it.distanceMeters += r.distance.inMeters }
+                    }
+                    for (r in sleepDef.await()) {
+                        // Attribute sleep session to wake-up date
+                        val d = r.endTime.atZone(zone).toLocalDate()
+                        val mins = Duration.between(r.startTime, r.endTime).toMinutes().coerceAtLeast(0L)
+                        buckets[d]?.let { it.sleepMinutes += mins }
+                    }
+                    for (r in hrDef.await()) {
+                        for (s in r.samples) {
+                            val d = s.time.atZone(zone).toLocalDate()
+                            if (s.beatsPerMinute in 25L..240L) {
+                                buckets[d]?.hrSamples?.add(s.beatsPerMinute)
+                            }
+                        }
+                    }
+                    for (w in workoutsDef.await()) {
+                        val d = w.startTime.atZone(zone).toLocalDate()
+                        buckets[d]?.let { it.workoutsCount += 1 }
+                        val mins = Duration.between(w.startTime, w.endTime).toMinutes().coerceAtLeast(1L)
+                        workoutsOut.add(
+                            mapOf(
+                                "title" to (w.title?.takeIf { it.isNotBlank() } ?: "Workout"),
+                                "when" to timeFmt.format(Date.from(w.startTime)),
+                                "durationMin" to mins.toInt(),
+                                "date" to d.toString(),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Merge Xiaomi Cloud multi-day history when connected
+        val allowXiaomi = selectedPkg.isEmpty() || selectedPkg == "eno:xiaomi_cloud"
+        if (allowXiaomi && xiaomiClient.isConnected()) {
+            val xmDays = runCatching { xiaomiClient.fetchHistoryDays(days) }.getOrElse { emptyMap() }
+            for ((dateStr, xm) in xmDays) {
+                val d = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: continue
+                val b = buckets[d] ?: continue
+                val xSteps = (xm["steps"] as? Number)?.toLong() ?: 0L
+                val xCal = (xm["activeCalories"] as? Number)?.toDouble() ?: 0.0
+                val xDistM = (xm["distanceMeters"] as? Number)?.toDouble() ?: 0.0
+                val xSleep = (xm["sleepMinutes"] as? Number)?.toLong() ?: 0L
+                val xHr = (xm["heartRateAvg"] as? Number)?.toLong()
+                if (xSteps > b.steps) b.steps = xSteps
+                if (xCal > b.activeKcal) b.activeKcal = xCal
+                if (xDistM > b.distanceMeters) b.distanceMeters = xDistM
+                if (xSleep > b.sleepMinutes) b.sleepMinutes = xSleep
+                if (xHr != null && xHr in 25L..240L && b.hrSamples.isEmpty()) {
+                    b.hrSamples.add(xHr)
+                }
+            }
+        }
+
+        var totalSteps = 0L
+        var totalActiveKcal = 0.0
+        var totalDistMeters = 0.0
+        var totalSleepMin = 0L
+        var sleepDays = 0
+        var activeDays = 0
+        val allHrAvgs = mutableListOf<Int>()
+
+        val dayList = buckets.values.map { b ->
+            val hrMin = b.hrSamples.minOrNull()?.toInt()
+            val hrMax = b.hrSamples.maxOrNull()?.toInt()
+            val hrAvg = if (b.hrSamples.isNotEmpty()) b.hrSamples.average().roundToInt() else null
+            val distKm = ((b.distanceMeters / 100.0).roundToInt() / 10.0)
+            val activeCalInt = b.activeKcal.roundToInt()
+            val totalCalInt = b.totalKcal.roundToInt()
+
+            totalSteps += b.steps
+            totalActiveKcal += b.activeKcal
+            totalDistMeters += b.distanceMeters
+            if (b.steps > 0L || activeCalInt > 0 || b.workoutsCount > 0) activeDays++
+            if (b.sleepMinutes > 0L) {
+                totalSleepMin += b.sleepMinutes
+                sleepDays++
+            }
+            if (hrAvg != null) allHrAvgs.add(hrAvg)
+
+            val dateObj = Date.from(b.date.atStartOfDay(zone).toInstant())
+            mapOf(
+                "date" to b.date.toString(),
+                "label" to dateFmt.format(dateObj),
+                "shortLabel" to shortDayFmt.format(dateObj),
+                "steps" to b.steps.toInt(),
+                "activeCalories" to activeCalInt,
+                "totalCalories" to totalCalInt,
+                "distanceKm" to distKm,
+                "sleepMinutes" to b.sleepMinutes.toInt(),
+                "heartRateMin" to hrMin,
+                "heartRateMax" to hrMax,
+                "heartRateAvg" to hrAvg,
+                "workoutsCount" to b.workoutsCount,
+            )
+        }
+
+        val totals = mapOf(
+            "totalSteps" to totalSteps.toInt(),
+            "avgSteps" to if (days > 0) (totalSteps / days).toInt() else 0,
+            "totalActiveCalories" to totalActiveKcal.roundToInt(),
+            "totalDistanceKm" to ((totalDistMeters / 100.0).roundToInt() / 10.0),
+            "avgSleepMinutes" to if (sleepDays > 0) (totalSleepMin / sleepDays).toInt() else 0,
+            "avgHeartRate" to if (allHrAvgs.isNotEmpty()) allHrAvgs.average().roundToInt() else null,
+            "activeDays" to activeDays,
+            "sleepDays" to sleepDays,
+            "workoutsCount" to workoutsOut.size,
+        )
+
+        return mapOf(
+            "ok" to true,
+            "daysCount" to days,
+            "days" to dayList,
+            "workouts" to workoutsOut,
+            "totals" to totals,
+            "message" to "",
+        )
     }
 
     private fun handleGetHealthSummary(result: MethodChannel.Result) {

@@ -476,21 +476,26 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                         hasXiaomi = true
                         names.add("Mi Auth (0xFEE1)")
                     }
+                    else -> {
+                        val shortHex = svc.uuid.toString().substring(4, 8).uppercase(Locale.ROOT)
+                        if (shortHex != "1800" && shortHex != "1801") {
+                            names.add("0x$shortHex")
+                        }
+                    }
                 }
             }
             servicesSummary = names
             lastSyncMs = System.currentTimeMillis()
+            Log.d(TAG, "Discovered BLE services on $deviceName: ${names.joinToString(", ")}")
 
             protocolNote = when {
-                hasHr && hasMiSteps -> "Live Heart Rate & Steps GATT services active."
-                hasHr -> "Standard BLE Heart Rate stream active (0x180D)."
+                hasHr && hasMiSteps -> "Live Heart Rate & Steps GATT active. (Sleep history requires Xiaomi Cloud or Health Connect.)"
+                hasHr -> "Standard BLE Heart Rate stream active (0x180D). Sleep history is not sent over BLE—use Xiaomi Cloud or Health Connect."
                 hasMiSteps -> "Mi Band steps service detected (0xFEE0); reading realtime counters."
-                hasXiaomi && authKeyHex.isBlank() ->
-                    "Xiaomi encrypted GATT detected (${names.joinToString(", ")}). Live HR/steps on Mi Band 8+ require Xiaomi Auth Key or Mi Fitness Cloud sync."
                 hasXiaomi ->
-                    "Xiaomi encrypted GATT detected with Auth Key saved. Reading available standard characteristics; use Xiaomi Cloud for full sleep/history."
-                hasBat -> "Connected (Battery & Device Info available; band does not broadcast open BLE Heart Rate)."
-                else -> "Connected (${g.services.size} GATT services found, no open Heart Rate service exposed)."
+                    "Connected to Xiaomi encrypted band (${names.joinToString(", ")}). Note: BLE does not expose sleep history, and live HR over BLE requires turning on 'Heart rate broadcast / Share HR' on your band (or using Xiaomi Cloud for full HR & sleep history)."
+                hasBat -> "Connected (Battery & Device Info available; band is not broadcasting open BLE Heart Rate 0x180D)."
+                else -> "Connected (${g.services.size} GATT services: ${names.joinToString(", ")}). No open Heart Rate (0x180D) service exposed—enable HR Broadcast on the band or use Xiaomi Cloud."
             }
 
             enqueueStandardReads(g)

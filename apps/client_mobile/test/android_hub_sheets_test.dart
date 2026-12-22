@@ -60,6 +60,13 @@ void main() {
     expect(find.text('310 kcal'), findsOneWidget);
     expect(find.text('Morning Run'), findsOneWidget);
 
+    // Switch to History tab and verify 7/30/90-day range selector
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expect(find.text('7 Days'), findsOneWidget);
+    expect(find.text('30 Days'), findsOneWidget);
+    expect(find.text('90 Days'), findsOneWidget);
+
     // Switch to Connections tab and verify BLE Band + Xiaomi Cloud + Health Connect cards
     await tester.tap(find.text('Connections').first);
     await tester.pumpAndSettle();
