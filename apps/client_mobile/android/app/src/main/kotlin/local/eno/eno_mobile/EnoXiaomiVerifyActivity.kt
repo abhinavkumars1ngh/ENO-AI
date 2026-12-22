@@ -115,17 +115,15 @@ class EnoXiaomiVerifyActivity : Activity() {
                     super.onPageFinished(view, pageUrl)
                     val u = pageUrl.orEmpty()
                     cm.flush()
-                    val acc = cm.getCookie("https://account.xiaomi.com").orEmpty()
                     val hlth = cm.getCookie("https://hlth.io.mi.com").orEmpty()
-                    val hasPassToken = acc.contains("passToken=")
-                    val hasServiceToken = hlth.contains("serviceToken=") || acc.contains("serviceToken=")
+                    val sgHlth = cm.getCookie("https://sg.hlth.io.mi.com").orEmpty()
+                    val hasHlthServiceToken = hlth.contains("serviceToken=") || sgHlth.contains("serviceToken=")
+                    val onAuthPage = u.contains("/identity/auth") || u.contains("/identity/list")
                     Log.d(
                         TAG,
-                        "2FA WebView finished url=${u.substringBefore("?")} hasPassToken=$hasPassToken hasServiceToken=$hasServiceToken"
+                        "2FA WebView finished url=${u.substringBefore("?")} onAuthPage=$onAuthPage hasHlthServiceToken=$hasHlthServiceToken"
                     )
-                    if (hasServiceToken || (hasPassToken && !u.contains("/identity/auth"))) {
-                        finishWithCookies(verified = true)
-                    } else if (u.contains("hlth.io.mi.com/sts") || u.contains("/fe/service/login/result")) {
+                    if (!onAuthPage && (hasHlthServiceToken || u.contains("hlth.io.mi.com/sts") || u.contains("/identity/result/check"))) {
                         finishWithCookies(verified = true)
                     }
                 }

@@ -170,6 +170,10 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
             val code = json2.optInt("code", -1)
             val notificationUrl = json2.optString("notificationUrl", "")
             val captchaUrl = json2.optString("captchaUrl", "")
+            Log.d(
+                TAG,
+                "Xiaomi step2 code=$code hasNotif=${notificationUrl.isNotBlank()} hasCaptcha=${captchaUrl.isNotBlank()} hasLoc=${json2.optString("location", "").isNotBlank()} hasSsec=${json2.optString("ssecurity", "").isNotBlank()}"
+            )
 
             if (notificationUrl.isNotBlank()) {
                 return mapOf(
