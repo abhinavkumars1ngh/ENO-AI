@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'android_hub_sheets.dart';
+import 'eno_theme.dart';
 import 'calendar_intent.dart';
 import 'cloud.dart';
 import 'camera_sheet.dart';
@@ -1431,6 +1432,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                       }
                     },
             ),
+          IconButton(
+            tooltip: 'Appearance & Theme',
+            icon: const Icon(Icons.palette_outlined),
+            onPressed: () => showEnoThemePickerSheet(context),
+          ),
           IconButton(
             tooltip: 'Camera preview',
             icon: const Icon(Icons.photo_camera_outlined),

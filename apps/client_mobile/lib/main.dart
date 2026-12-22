@@ -9,6 +9,7 @@ import 'assist_overlay.dart';
 import 'cloud_home.dart';
 import 'package:flutter/services.dart';
 import 'inference_provider.dart';
+import 'eno_theme.dart';
 import 'local_shortcut.dart';
 import 'cloud.dart';
 
@@ -69,25 +70,23 @@ Future<void> siriLocalTurn() async {
   await channel.invokeMethod<void>('finish', reply);
 }
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await EnoThemeController.instance.load();
   runApp(
-    MaterialApp(
-      title: 'ENO AI',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xff315f57),
-        scaffoldBackgroundColor: const Color(0xfffaf9f5),
+    ValueListenableBuilder<EnoThemePreset>(
+      valueListenable: EnoThemeController.instance.preset,
+      builder: (_, _, _) => MaterialApp(
+        title: 'ENO AI',
+        debugShowCheckedModeBanner: false,
+        themeMode: EnoThemeController.instance.themeMode,
+        theme: EnoThemeController.instance.buildLightTheme(),
+        darkTheme: EnoThemeController.instance.buildDarkTheme(),
+        routes: {
+          '/': (_) => const CloudHome(),
+          '/assist': (_) => const AssistOverlay(),
+        },
       ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xff83c1b5),
-          brightness: Brightness.dark,
-        ),
-      ),
-      routes: {
-        '/': (_) => const CloudHome(),
-        '/assist': (_) => const AssistOverlay(),
-      },
     ),
   );
 }

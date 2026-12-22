@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'eno_theme.dart';
 
 const _androidToolsChannel = MethodChannel('local.eno/android_tools');
 
@@ -731,14 +732,69 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     await _load();
   }
 
+  Widget _sectionLabel(BuildContext context, String index, String label) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Text(
+            index,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: cs.primary,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.1,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            label.toUpperCase(),
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: cs.onSurfaceVariant,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _surfaceCard(
+    BuildContext context, {
+    required Widget child,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(16),
+    bool highlighted = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: highlighted
+              ? cs.primary.withValues(alpha: 0.45)
+              : cs.outlineVariant.withValues(alpha: 0.55),
+          width: highlighted ? 1.2 : 0.8,
+        ),
+      ),
+      child: child,
+    );
+  }
+
   Widget _metricPill(BuildContext context, String label, String value) {
     final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+        color: cs.surfaceContainerLow,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: 0.5),
+          width: 0.8,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -750,12 +806,13 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
               context,
             ).textTheme.labelSmall?.copyWith(color: cs.onSurfaceVariant),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 3),
           Text(
             value,
-            style: Theme.of(
-              context,
-            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),
@@ -1319,45 +1376,70 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
             ),
             const SizedBox(height: 8),
           ],
-          // Period summary metrics
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          // Period summary 2x2 minimalist grid
+          _sectionLabel(context, '01', 'Period summary'),
+          Row(
             children: [
-              _metricPill(context, 'Total steps ($_historyDays d)', '$totalSteps'),
-              _metricPill(context, 'Daily avg', '$avgSteps / day'),
-              if (totalActiveCal > 0)
-                _metricPill(context, 'Active kcal', '$totalActiveCal kcal'),
-              if (totalDistKm > 0)
-                _metricPill(context, 'Distance', '$totalDistKm km'),
-              if (avgSleepMin > 0)
-                _metricPill(
-                  context,
-                  'Avg sleep',
-                  '${avgSleepMin ~/ 60}h ${avgSleepMin % 60}m',
-                ),
-              if (avgHr != null) _metricPill(context, 'Avg HR', '$avgHr bpm'),
-              _metricPill(context, 'Active days', '$activeDays / $_historyDays'),
+              Expanded(
+                child: _metricPill(context, 'Total steps ($_historyDays d)', '$totalSteps'),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metricPill(context, 'Daily average', '$avgSteps / day'),
+              ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _metricPill(
+                  context,
+                  'Avg sleep',
+                  avgSleepMin > 0
+                      ? '${avgSleepMin ~/ 60}h ${avgSleepMin % 60}m'
+                      : 'No data',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metricPill(
+                  context,
+                  'Avg heart rate',
+                  avgHr != null ? '$avgHr bpm' : 'No data',
+                ),
+              ),
+            ],
+          ),
+          if (totalActiveCal > 0 || totalDistKm > 0) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _metricPill(
+                    context,
+                    'Active kcal',
+                    totalActiveCal > 0 ? '$totalActiveCal kcal' : '—',
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _metricPill(
+                    context,
+                    'Active days',
+                    '$activeDays / $_historyDays',
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 16),
           // Daily Steps Bar Chart
           if (daysList.isNotEmpty) ...[
-            Text(
-              'Steps trend (last $_historyDays days)',
-              style: Theme.of(
-                context,
-              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
+            _sectionLabel(context, '02', 'Steps trend'),
+            _surfaceCard(
+              context,
               padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
-              ),
               child: SizedBox(
                 height: 126,
                 child: SingleChildScrollView(
@@ -1532,9 +1614,6 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final bleCal = (ble['calories'] as int?) ?? 0;
     final bleSleep = (ble['sleepMinutes'] as int?) ?? 0;
     final bleNote = (ble['protocolNote'] as String?) ?? '';
-    final bleServices = ((ble['services'] as List?) ?? const [])
-        .map((e) => '$e')
-        .toList();
 
     final xm = _xiaomiData;
     final xmConnected = xm['connected'] == true;
@@ -1549,19 +1628,10 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. Direct Bluetooth Band (BLE)
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: bleConnected
-                  ? cs.primary.withValues(alpha: 0.45)
-                  : cs.outlineVariant.withValues(alpha: 0.35),
-            ),
-          ),
+        _sectionLabel(context, '01', 'Direct bluetooth band'),
+        _surfaceCard(
+          context,
+          highlighted: bleConnected,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1613,26 +1683,12 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 ),
               ],
               if (bleNote.isNotEmpty) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Text(
                   bleNote,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: cs.primary,
+                    color: cs.onSurfaceVariant,
                   ),
-                ),
-              ],
-              if (bleServices.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final s in bleServices)
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(s, style: const TextStyle(fontSize: 11)),
-                      ),
-                  ],
                 ),
               ],
               if (_bleMessage.isNotEmpty) ...[
@@ -1749,45 +1805,43 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
-
-        // 2. Xiaomi Cloud (Mi Fitness)
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
+        const SizedBox(height: 16),
+        _sectionLabel(context, '02', 'Xiaomi cloud (optional)'),
+        Material(
+          color: cs.surfaceContainer,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(
               color: xmConnected
                   ? cs.primary.withValues(alpha: 0.45)
-                  : cs.outlineVariant.withValues(alpha: 0.35),
+                  : cs.outlineVariant.withValues(alpha: 0.55),
+              width: xmConnected ? 1.2 : 0.8,
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.cloud_sync_outlined, color: cs.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Xiaomi Cloud (Mi Fitness)',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  _statusBadge(
-                    context,
-                    icon: xmConnected ? Icons.cloud_done : Icons.cloud_off,
-                    label: xmConnected ? xmRegion.toUpperCase() : 'Off',
-                    active: xmConnected,
-                  ),
-                ],
+          child: Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              initiallyExpanded: xmConnected,
+              tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              leading: Icon(Icons.cloud_sync_outlined, color: cs.primary, size: 20),
+              title: Text(
+                'Xiaomi Cloud (Mi Fitness)',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-              const SizedBox(height: 6),
+              trailing: _statusBadge(
+                context,
+                icon: xmConnected ? Icons.cloud_done : Icons.expand_more,
+                label: xmConnected ? xmRegion.toUpperCase() : 'Setup',
+                active: xmConnected,
+              ),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
               if (xmConnected) ...[
                 Text(
                   'Signed in as $xmAccount · Last sync: $xmLastSync',
@@ -1960,22 +2014,16 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   ],
                 ),
               ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // 3. Google Health Connect
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.35),
+                  ],
+                ),
+              ],
             ),
           ),
+        ),
+        const SizedBox(height: 16),
+        _sectionLabel(context, '03', 'Android health connect'),
+        _surfaceCard(
+          context,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2042,6 +2090,12 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final bleConnected = _bleData['connected'] == true;
     final xmConnected = _xiaomiData['connected'] == true;
 
+    final activeSummary = bleConnected
+        ? '${_bleData['deviceName'] ?? 'BLE Band'} · Live'
+        : (xmConnected
+            ? 'Xiaomi Cloud · Connected'
+            : (_granted ? 'Health Connect · Ready' : 'Connect a band or Health Connect'));
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -2050,7 +2104,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
         24 + MediaQuery.of(context).viewInsets.bottom,
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 640),
+        constraints: const BoxConstraints(maxHeight: 650),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2058,8 +2112,6 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.directions_walk, color: cs.primary),
-                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2067,76 +2119,62 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                         Text(
                           'Google Health Fitness',
                           style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
+                              ),
                         ),
-                        Text(
-                          'Health Connect · BLE Band · Xiaomi Cloud',
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: cs.onSurfaceVariant),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: (bleConnected || xmConnected || _granted)
+                                    ? cs.primary
+                                    : cs.outlineVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                activeSummary,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Appearance & Theme',
+                    onPressed: () => showEnoThemePickerSheet(context),
+                    icon: const Icon(Icons.palette_outlined, size: 21),
                   ),
                   IconButton(
                     tooltip: 'Sync all sources',
                     onPressed: _loading
                         ? null
                         : () => _load(triggerExternalSync: true),
-                    icon: const Icon(Icons.refresh),
+                    icon: const Icon(Icons.refresh, size: 21),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              // Live connection status pills
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _statusBadge(
-                    context,
-                    icon: Icons.favorite_outline,
-                    label: 'Health Connect',
-                    active: _granted,
-                    onTap: () => setState(() => _tabIndex = 2),
-                  ),
-                  _statusBadge(
-                    context,
-                    icon: Icons.bluetooth,
-                    label: bleConnected
-                        ? '${_bleData['deviceName'] ?? 'BLE Band'}'
-                        : 'BLE Band',
-                    active: bleConnected,
-                    onTap: () => setState(() => _tabIndex = 2),
-                  ),
-                  _statusBadge(
-                    context,
-                    icon: Icons.cloud_outlined,
-                    label: xmConnected ? 'Xiaomi Cloud' : 'Xiaomi',
-                    active: xmConnected,
-                    onTap: () => setState(() => _tabIndex = 2),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               SizedBox(
                 width: double.infinity,
                 child: SegmentedButton<int>(
+                  showSelectedIcon: false,
                   segments: const [
-                    ButtonSegment(
-                      value: 0,
-                      icon: Icon(Icons.today_outlined, size: 17),
-                      label: Text('Today'),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      icon: Icon(Icons.bar_chart_outlined, size: 17),
-                      label: Text('History'),
-                    ),
-                    ButtonSegment(
-                      value: 2,
-                      icon: Icon(Icons.hub_outlined, size: 17),
-                      label: Text('Connections'),
-                    ),
+                    ButtonSegment(value: 0, label: Text('Today')),
+                    ButtonSegment(value: 1, label: Text('History')),
+                    ButtonSegment(value: 2, label: Text('Connections')),
                   ],
                   selected: {_tabIndex},
                   onSelectionChanged: (s) {
@@ -2150,7 +2188,7 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   },
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               if (_loading)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 32),
