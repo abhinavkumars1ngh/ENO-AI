@@ -338,6 +338,10 @@ class EnoAndroidTools(private val activity: Activity) {
                         val addr = call.argument<String>("address") ?: ""
                         val name = call.argument<String>("name")
                         val key = call.argument<String>("authKey")
+                        val prefs = activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getString("selected_source_pkg", "") == "eno:xiaomi_cloud" && !xiaomiClient.isConnected()) {
+                            prefs.edit().putString("selected_source_pkg", "").apply()
+                        }
                         safeSuccess(result, bleManager.connect(addr, name, key))
                     }
                     "bleSaveAuthKey" -> {
@@ -354,6 +358,10 @@ class EnoAndroidTools(private val activity: Activity) {
                     "bleDisconnect" -> {
                         val forget = call.argument<Boolean>("forget") ?: false
                         bleManager.disconnect(forget)
+                        val prefs = activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getString("selected_source_pkg", "") == "eno:ble") {
+                            prefs.edit().putString("selected_source_pkg", "").apply()
+                        }
                         safeSuccess(result, true)
                     }
                     // Xiaomi Cloud (Mi Fitness) methods
@@ -411,6 +419,10 @@ class EnoAndroidTools(private val activity: Activity) {
                     }
                     "xiaomiDisconnect" -> {
                         xiaomiClient.disconnect()
+                        val prefs = activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getString("selected_source_pkg", "") == "eno:xiaomi_cloud") {
+                            prefs.edit().putString("selected_source_pkg", "").apply()
+                        }
                         safeSuccess(result, true)
                     }
                     else -> result.notImplemented()
@@ -1305,7 +1317,7 @@ class EnoAndroidTools(private val activity: Activity) {
         merged["ble"] = bleSnap
         merged["xiaomi"] = xiaomiSnap
 
-        val selected = (merged["selectedHealthSource"] as? String) ?: ""
+        var selected = (merged["selectedHealthSource"] as? String) ?: ""
         val sources = ((merged["dataSources"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()).toMutableList()
         val avail = ((merged["availableHealthSources"] as? List<*>)?.mapNotNull {
             @Suppress("UNCHECKED_CAST")
@@ -1314,6 +1326,18 @@ class EnoAndroidTools(private val activity: Activity) {
 
         val bleConnected = bleSnap["connected"] == true
         val xiaomiConnected = xiaomiSnap["connected"] == true
+
+        // Never stay stuck on a disconnected external source filter!
+        if ((selected == "eno:xiaomi_cloud" && !xiaomiConnected) ||
+            (selected == "eno:ble" && !bleConnected)
+        ) {
+            selected = ""
+            merged["selectedHealthSource"] = ""
+            activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("selected_source_pkg", "")
+                .apply()
+        }
 
         if (bleConnected) {
             val bleName = (bleSnap["deviceName"] as? String)?.takeIf { it.isNotBlank() } ?: "BLE Band"

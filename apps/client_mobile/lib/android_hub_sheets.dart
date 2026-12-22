@@ -1528,6 +1528,9 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final bleAddr = (ble['deviceAddress'] as String?) ?? '';
     final bleBpm = ble['heartRateBpm'] as int?;
     final bleBat = ble['batteryPct'] as int?;
+    final bleSteps = (ble['steps'] as int?) ?? 0;
+    final bleCal = (ble['calories'] as int?) ?? 0;
+    final bleSleep = (ble['sleepMinutes'] as int?) ?? 0;
     final bleNote = (ble['protocolNote'] as String?) ?? '';
     final bleServices = ((ble['services'] as List?) ?? const [])
         .map((e) => '$e')
@@ -1585,12 +1588,30 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
               const SizedBox(height: 6),
               Text(
                 bleConnected
-                    ? '$bleName ($bleAddr)${bleBat != null ? ' · $bleBat% battery' : ''}${bleBpm != null ? ' · $bleBpm bpm live' : ''}'
+                    ? '$bleName ($bleAddr)${bleBat != null ? ' · $bleBat% battery' : ''}'
                     : 'Connect directly to a BLE heart-rate monitor, Mi Band, or smartwatch over Bluetooth.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: cs.onSurfaceVariant,
                 ),
               ),
+              if (bleConnected && (bleSteps > 0 || bleBpm != null || bleSleep > 0)) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (bleSteps > 0) _metricPill(context, 'Band Steps', '$bleSteps'),
+                    if (bleCal > 0) _metricPill(context, 'Band kcal', '$bleCal kcal'),
+                    if (bleBpm != null) _metricPill(context, 'Live HR', '$bleBpm bpm'),
+                    if (bleSleep > 0)
+                      _metricPill(
+                        context,
+                        'Band Sleep',
+                        '${bleSleep ~/ 60}h ${bleSleep % 60}m',
+                      ),
+                  ],
+                ),
+              ],
               if (bleNote.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(

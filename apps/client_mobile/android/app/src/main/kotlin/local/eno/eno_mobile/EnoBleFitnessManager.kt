@@ -643,6 +643,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            Log.d(TAG, "onCharacteristicWrite uuid=${characteristic.uuid} status=$status")
             nextOp(g)
         }
 
@@ -721,14 +722,22 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                     if (!g.readCharacteristic(op.ch)) nextOp(g)
                 }
                 is GattOp.Write -> {
-                    val writeType = if (op.noResponse) {
-                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    } else {
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    val supportsNoResp =
+                        (op.ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                    val supportsDefault =
+                        (op.ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+                    val writeType = when {
+                        op.noResponse && supportsNoResp -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                        !supportsDefault && supportsNoResp -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                        else -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                     }
+                    Log.d(TAG, "GATT write uuid=${op.ch.uuid} len=${op.data.size} type=$writeType")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val rc = g.writeCharacteristic(op.ch, op.data, writeType)
-                        if (rc != android.bluetooth.BluetoothStatusCodes.SUCCESS) nextOp(g)
+                        if (rc != android.bluetooth.BluetoothStatusCodes.SUCCESS) {
+                            Log.w(TAG, "writeCharacteristic failed rc=$rc")
+                            nextOp(g)
+                        }
                     } else {
                         @Suppress("DEPRECATION")
                         op.ch.writeType = writeType
@@ -818,6 +827,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                         if (c in 0..50_000) calories = c
                     }
                     Log.d(TAG, "Mi Band realtime steps=$steps dist=${distanceMeters}m kcal=$calories")
+                    persistTodayLiveSnapshot()
                 }
             }
             UUID_MI_AUTH -> {
@@ -1002,6 +1012,36 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         Log.d(TAG, protocolNote)
     }
 
+    private fun persistTodayLiveSnapshot() {
+        try {
+            val todayKey = LocalDate.now().toString()
+            val root = runCatching {
+                JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
+            }.getOrElse { JSONObject() }
+            val prev = root.optJSONObject(todayKey)
+            val obj = JSONObject().apply {
+                put("steps", maxOf(steps ?: 0, prev?.optInt("steps", 0) ?: 0))
+                put("sleepMinutes", maxOf(sleepMinutesToday, prev?.optInt("sleepMinutes", 0) ?: 0))
+                if (prev != null) {
+                    if (prev.has("deepMin")) put("deepMin", prev.optInt("deepMin"))
+                    if (prev.has("lightMin")) put("lightMin", prev.optInt("lightMin"))
+                    if (prev.has("remMin")) put("remMin", prev.optInt("remMin"))
+                }
+                if (heartRateAvg != null) {
+                    put("heartRateMin", heartRateMin ?: heartRateAvg)
+                    put("heartRateMax", heartRateMax ?: heartRateAvg)
+                    put("heartRateAvg", heartRateAvg)
+                } else if (prev != null && prev.has("heartRateAvg")) {
+                    put("heartRateMin", prev.optInt("heartRateMin"))
+                    put("heartRateMax", prev.optInt("heartRateMax"))
+                    put("heartRateAvg", prev.optInt("heartRateAvg"))
+                }
+            }
+            root.put(todayKey, obj)
+            prefs.edit().putString(KEY_HISTORY_JSON, root.toString()).apply()
+        } catch (_: Throwable) {}
+    }
+
     private fun loadTodayFromStoredHistory() {
         val todayKey = LocalDate.now().toString()
         val root = runCatching {
@@ -1081,7 +1121,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             "heartRateAvg" to heartRateAvg,
             "batteryPct" to batteryPct,
             "steps" to steps,
-            "distanceKm" to distanceMeters?.let { (it / 100.0).toInt() / 10.0 },
+            "distanceKm" to distanceMeters?.let { Math.round((it / 1000.0) * 100.0) / 100.0 },
             "calories" to calories,
             "sleepMinutes" to sleepMinutesToday,
             "sleepDetail" to sleepDetailToday,
