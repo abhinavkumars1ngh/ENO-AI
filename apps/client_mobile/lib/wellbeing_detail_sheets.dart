@@ -394,35 +394,98 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                       ),
                       const SizedBox(height: 14),
                       if (stages.isNotEmpty) ...[
-                        SizedBox(
-                          height: 128,
-                          width: double.infinity,
-                          child: CustomPaint(
-                            painter: _SleepHypnogramPainter(
-                              stages: stages,
-                              gridColor: cs.outlineVariant.withValues(alpha: 0.35),
-                              awakeColor: const Color(0xFFF3DFC8),
-                              remColor: const Color(0xFFEBD0AC),
-                              lightColor: const Color(0xFFE0BA89),
-                              deepColor: const Color(0xFFC9975E),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
+                        // Stage Legend + Stepped Hypnogram with Left Y-Axis Labels
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              sleepStart.isNotEmpty ? 'Sleep $sleepStart' : 'Sleep start',
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(color: cs.onSurfaceVariant),
+                            SizedBox(
+                              width: 44,
+                              height: 156,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (final lbl in const ['Awake', 'REM', 'Core', 'Deep'])
+                                    Text(
+                                      lbl,
+                                      style: Theme.of(context).textTheme.labelSmall
+                                          ?.copyWith(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                    ),
+                                ],
+                              ),
                             ),
-                            Text(
-                              sleepWake.isNotEmpty ? 'Wake $sleepWake' : 'Wake up',
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(color: cs.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: SizedBox(
+                                height: 156,
+                                child: CustomPaint(
+                                  painter: _SleepHypnogramPainter(
+                                    stages: stages,
+                                    gridColor: cs.outlineVariant.withValues(alpha: 0.35),
+                                    awakeColor: const Color(0xFFE89A78),
+                                    remColor: const Color(0xFF8DA2E8),
+                                    lightColor: const Color(0xFF6FB596),
+                                    deepColor: const Color(0xFF4B6FA8),
+                                  ),
+                                ),
+                              ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 8),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 50),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                sleepStart.isNotEmpty ? 'Sleep $sleepStart' : 'Sleep start',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
+                              ),
+                              Text(
+                                sleepWake.isNotEmpty ? 'Wake $sleepWake' : 'Wake up',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        // Sleek proportional stage composition bar
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            height: 8,
+                            child: Row(
+                              children: [
+                                if (deepMin > 0)
+                                  Expanded(
+                                    flex: deepMin,
+                                    child: Container(color: const Color(0xFF4B6FA8)),
+                                  ),
+                                if (lightMin > 0)
+                                  Expanded(
+                                    flex: lightMin,
+                                    child: Container(color: const Color(0xFF6FB596)),
+                                  ),
+                                if (remMin > 0)
+                                  Expanded(
+                                    flex: remMin,
+                                    child: Container(color: const Color(0xFF8DA2E8)),
+                                  ),
+                                if (awakeMin > 0)
+                                  Expanded(
+                                    flex: awakeMin,
+                                    child: Container(color: const Color(0xFFE89A78)),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 16),
                       ] else ...[
@@ -434,7 +497,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                         ),
                         const SizedBox(height: 12),
                       ],
-                      // 2x2 Stage Breakdown
+                      // 2x2 Stage Breakdown with matching palette swatches
                       Row(
                         children: [
                           Expanded(
@@ -442,7 +505,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                               context,
                               'Awake $awakePct%',
                               _fmtHrMin(awakeMin),
-                              const Color(0xFFEAD2B5),
+                              const Color(0xFFE89A78),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -451,7 +514,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                               context,
                               'REM $remPct%',
                               _fmtHrMin(remMin),
-                              const Color(0xFFE4BE8F),
+                              const Color(0xFF8DA2E8),
                             ),
                           ),
                         ],
@@ -464,7 +527,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                               context,
                               'Core $corePct%',
                               _fmtHrMin(lightMin),
-                              const Color(0xFFD9A970),
+                              const Color(0xFF6FB596),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -473,7 +536,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                               context,
                               'Deep $deepPct%',
                               _fmtHrMin(deepMin),
-                              const Color(0xFFC28A4B),
+                              const Color(0xFF4B6FA8),
                             ),
                           ),
                         ],
@@ -1249,39 +1312,72 @@ class _SleepHypnogramPainter extends CustomPainter {
     if (totalMin <= 0) return;
 
     final rowH = size.height / 4.0;
+
+    // Subtle alternating lane background tints for visual depth
+    for (int r = 0; r < 4; r++) {
+      if (r.isOdd) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(0, r * rowH + 2, size.width, rowH - 4),
+            const Radius.circular(6),
+          ),
+          Paint()..color = gridColor.withValues(alpha: 0.14),
+        );
+      }
+    }
+
+    // Dotted horizontal dividers between stage lanes
     final gridPaint = Paint()
-      ..color = gridColor
-      ..strokeWidth = 0.7;
+      ..color = gridColor.withValues(alpha: 0.55)
+      ..strokeWidth = 0.8;
     for (int r = 1; r < 4; r++) {
       final y = r * rowH;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+      double dx = 0;
+      while (dx < size.width) {
+        canvas.drawLine(Offset(dx, y), Offset(math.min(dx + 4, size.width), y), gridPaint);
+        dx += 8;
+      }
     }
 
     double x = 0;
     double? prevCenterY;
-    final connectorPaint = Paint()
-      ..color = deepColor.withValues(alpha: 0.45)
-      ..strokeWidth = 1.2;
+    Color? prevColor;
 
     for (final seg in stages) {
       final w = (seg.minutes / totalMin) * size.width;
       final row = _rowFor(seg.stage);
-      final top = row * rowH + 4;
-      final h = rowH - 8;
+      final color = _colorFor(seg.stage);
+      final top = row * rowH + 6;
+      final h = rowH - 12;
       final centerY = top + h / 2;
 
-      if (prevCenterY != null) {
-        canvas.drawLine(Offset(x, prevCenterY), Offset(x, centerY), connectorPaint);
+      if (prevCenterY != null && prevColor != null) {
+        final connPaint = Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [prevColor.withValues(alpha: 0.55), color.withValues(alpha: 0.55)],
+          ).createShader(
+            Rect.fromPoints(Offset(x, prevCenterY), Offset(x, centerY)),
+          )
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(Offset(x, prevCenterY), Offset(x, centerY), connPaint);
       }
 
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(x, top, math.max(w, 2.0), h),
-        const Radius.circular(4),
-      );
-      canvas.drawRRect(rect, Paint()..color = _colorFor(seg.stage));
+      final blockRect = Rect.fromLTWH(x, top, math.max(w, 3.0), h);
+      final rrect = RRect.fromRectAndRadius(blockRect, const Radius.circular(6));
+      final fillPaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [color, color.withValues(alpha: 0.78)],
+        ).createShader(blockRect);
+      canvas.drawRRect(rrect, fillPaint);
 
       x += w;
       prevCenterY = centerY;
+      prevColor = color;
     }
   }
 
