@@ -1082,8 +1082,8 @@ class EnoAndroidTools(private val activity: Activity) {
         val parts = mutableListOf<String>()
         val actParts = mutableListOf("$steps steps")
         if (distanceKm > 0) actParts.add("$distanceKm km")
-        if (calories > 0) actParts.add("$calories kcal burned")
-        else if (activeCalories > 0) actParts.add("$activeCalories active kcal")
+        if (activeCalories > 0) actParts.add("$activeCalories active kcal")
+        if (calories > 0) actParts.add("$calories total kcal (incl. BMR)")
         if (floors > 0) actParts.add("$floors floors")
         actParts.add("${workouts.size} workout(s)")
         parts.add("Activity (today): ${actParts.joinToString(", ")}")
@@ -1127,7 +1127,9 @@ class EnoAndroidTools(private val activity: Activity) {
             "granted" to true,
             "grantedCount" to granted.size,
             "steps" to steps,
-            "calories" to if (calories > 0) calories else activeCalories,
+            "calories" to activeCalories,
+            "activeCalories" to activeCalories,
+            "totalCalories" to calories,
             "distanceKm" to distanceKm,
             "floors" to floors,
             "sleepMinutes" to sleepMinutes,

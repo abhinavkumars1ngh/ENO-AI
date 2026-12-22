@@ -404,7 +404,9 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final steps = (_data['steps'] as int?) ?? 0;
-    final calories = (_data['calories'] as int?) ?? 0;
+    final activeCalories =
+        (_data['activeCalories'] as int?) ?? (_data['calories'] as int?) ?? 0;
+    final totalCalories = (_data['totalCalories'] as int?) ?? 0;
     final distanceKm = (_data['distanceKm'] as num?)?.toDouble() ?? 0.0;
     final floors = (_data['floors'] as num?)?.toDouble() ?? 0.0;
     final sleepMinutes = (_data['sleepMinutes'] as int?) ?? 0;
@@ -474,6 +476,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     ];
 
     final extraChips = <Widget>[
+      if (totalCalories > 0)
+        _metricPill(context, 'Total kcal (incl. BMR)', '$totalCalories kcal'),
       if (distanceKm > 0) _metricPill(context, 'Distance', '$distanceKm km'),
       if (floors > 0) _metricPill(context, 'Floors', '$floors'),
       if (sleepMinutes > 0)
@@ -640,12 +644,12 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Calories burned',
+                                'Active kcal today',
                                 style: Theme.of(context).textTheme.labelMedium,
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '$calories kcal',
+                                '$activeCalories kcal',
                                 style: Theme.of(context).textTheme.headlineSmall
                                     ?.copyWith(fontWeight: FontWeight.w700),
                               ),
