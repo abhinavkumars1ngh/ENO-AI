@@ -56,7 +56,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
         private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
-        private const val CURRENT_HISTORY_SCHEMA = 6
+        private const val CURRENT_HISTORY_SCHEMA = 7
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -124,6 +124,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var historyFetchStartEpochSec: Long = 0L
     @Volatile private var historyExpectedSamples: Int = 0
     @Volatile private var historySamplesReceived: Int = 0
+    @Volatile private var historyChunksRemaining: Int = 0
     private val historyRawPackets = mutableListOf<ByteArray>()
 
     private val discoveredDevices = ConcurrentHashMap<String, Map<String, Any?>>()
@@ -480,16 +481,27 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     fun syncBandHistory(days: Int = 7): Boolean {
         val g = gatt ?: return false
         if (state != "connected") return false
+        if (historyFetching) {
+            Log.d(TAG, "syncBandHistory ignored: fetch already in progress")
+            return false
+        }
+        val startDt = LocalDateTime.now().minusDays(days.coerceIn(1, 14).toLong())
+        historyChunksRemaining = 6
+        return requestHistoryChunk(g, startDt)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestHistoryChunk(g: BluetoothGatt, startDt: LocalDateTime): Boolean {
         val miSvc = g.getService(UUID_MI_BAND_SERVICE_1) ?: return false
         val fetchCtrl = miSvc.getCharacteristic(UUID_MI_FETCH_CONTROL) ?: return false
         val actData = miSvc.getCharacteristic(UUID_MI_ACTIVITY_DATA) ?: return false
 
         historyFetching = true
         historyExpectedSamples = 0
+        historyFetchStartEpochSec = 0L
         historySamplesReceived = 0
         synchronized(historyRawPackets) { historyRawPackets.clear() }
 
-        val startDt = LocalDateTime.now().minusDays(days.coerceIn(1, 30).toLong())
         val year = startDt.year
         val tzOffsetQuarterHours = (TimeZone.getDefault().getOffset(System.currentTimeMillis()) / (15 * 60 * 1000)).toByte()
         val cmd = byteArrayOf(
@@ -504,8 +516,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             0x00,
             tzOffsetQuarterHours,
         )
-        Log.d(TAG, "Requesting Mi Band history from $startDt (days=$days)")
-        protocolNote = "Fetching $days-day sleep, HR & steps history from $deviceName..."
+        Log.d(TAG, "Requesting Mi Band history chunk from $startDt (chunksLeft=$historyChunksRemaining)")
+        protocolNote = "Syncing sleep, HR & steps history from $deviceName..."
 
         synchronized(opQueue) {
             opQueue.add(GattOp.EnableNotify(fetchCtrl))
@@ -900,6 +912,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         Log.d(TAG, "Huami FetchControl cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
         when {
             cmd == 0x01 && status == 0x01 && bytes.size >= 15 -> {
+                synchronized(historyRawPackets) { historyRawPackets.clear() }
+                historySamplesReceived = 0
                 val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                 val totalSamples = buf.getInt(3)
                 historyExpectedSamples = totalSamples
@@ -913,9 +927,9 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                     LocalDateTime.of(year, month, day, hour, minute, second)
                         .atZone(ZoneId.systemDefault())
                         .toEpochSecond()
-                }.getOrElse { System.currentTimeMillis() / 1000L - 86400L }
+                }.getOrElse { 0L }
                 Log.d(TAG, "Band history header: totalSamples=$totalSamples start=$year-$month-$day $hour:$minute")
-                if (totalSamples > 0) {
+                if (totalSamples > 0 && historyFetchStartEpochSec > 0L) {
                     val fetchCtrl = g.getService(UUID_MI_BAND_SERVICE_1)?.getCharacteristic(UUID_MI_FETCH_CONTROL)
                     if (fetchCtrl != null) {
                         synchronized(opQueue) { opQueue.add(GattOp.Write(fetchCtrl, byteArrayOf(0x02))) }
@@ -923,13 +937,22 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                     }
                 } else {
                     historyFetching = false
-                    protocolNote = "Band has no new un-synced history packets."
+                    protocolNote = "Band history is up to date."
                 }
             }
             cmd == 0x02 && status == 0x01 -> {
-                // Streaming finished!
-                historyFetching = false
-                decodeAndPersistHistory()
+                // Current chunk finished! Decode and chain next chunk if we haven't reached now yet.
+                val lastEndSec = decodeAndPersistHistory()
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (lastEndSec > 0L && lastEndSec < nowSec - 1800L && historyChunksRemaining > 1) {
+                    historyChunksRemaining--
+                    val nextDt = Instant.ofEpochSecond(lastEndSec + 60L)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDateTime()
+                    requestHistoryChunk(g, nextDt)
+                } else {
+                    historyFetching = false
+                }
             }
             status == 0x04 -> {
                 historyFetching = false
@@ -948,22 +971,30 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         }
     }
 
-    private fun decodeAndPersistHistory() {
-        val packets = synchronized(historyRawPackets) { historyRawPackets.toList() }
+    private fun decodeAndPersistHistory(): Long {
+        if (historyExpectedSamples <= 0 || historyFetchStartEpochSec <= 0L) {
+            Log.w(TAG, "Skipping decode: missing valid header (expected=$historyExpectedSamples, start=$historyFetchStartEpochSec)")
+            return 0L
+        }
+        val packets = synchronized(historyRawPackets) {
+            val copy = historyRawPackets.toList()
+            historyRawPackets.clear()
+            copy
+        }
         if (packets.isEmpty()) {
             protocolNote = "Band history sync complete (0 new minute samples)."
-            return
+            return 0L
         }
         val totalPayloadBytes = packets.sumOf { it.size }
         // Auto-detect Mi Band 5/6 (8-byte samples) vs Mi Band 3/4 (4-byte samples) using header totalSamples!
-        val bytesPerSample = if (historyExpectedSamples > 0 && (totalPayloadBytes / historyExpectedSamples) >= 8) {
+        val bytesPerSample = if ((totalPayloadBytes / historyExpectedSamples) >= 8) {
             8
         } else if (deviceName.contains("Band 5", ignoreCase = true) || deviceName.contains("Band 6", ignoreCase = true)) {
             8
         } else {
             4
         }
-        val sampleCount = totalPayloadBytes / bytesPerSample
+        val sampleCount = (totalPayloadBytes / bytesPerSample).coerceAtMost(historyExpectedSamples)
         val flat = ByteArray(totalPayloadBytes)
         var pos = 0
         for (p in packets) {
@@ -1222,7 +1253,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             .putString(KEY_HISTORY_JSON, existingRoot.toString())
             .apply()
         loadTodayFromStoredHistory()
-        protocolNote = "Synced $sampleCount minutes (${byDay.size} days, ${bytesPerSample}B format) directly from $deviceName."
+        protocolNote = "Synced $sampleCount minutes (${byDay.size} days) directly from $deviceName."
+        return if (validCount > 0) sampleTimestamps[validCount - 1] else 0L
     }
 
     private fun persistTodayLiveSnapshot() {
