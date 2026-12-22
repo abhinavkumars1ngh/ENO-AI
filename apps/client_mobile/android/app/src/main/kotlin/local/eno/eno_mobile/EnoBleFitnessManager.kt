@@ -20,45 +20,60 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * Direct Android BLE Fitness Band / Heart Rate Monitor connector.
+ * Direct Android BLE Fitness Band / Mi Smart Band 4/5/6 / Heart Rate Monitor connector.
  *
- * Supports:
- * - Standard BLE Heart Rate Service (0x180D / 0x2A37) live BPM notifications
- * - Standard BLE Battery Service (0x180F / 0x2A19)
- * - Standard BLE Device Information Service (0x180A)
- * - Huami / Mi Band realtime steps characteristic (0xFEE0 / 00000007-0000-3512-2118-0009af100700)
- * - Xiaomi Mi Wear / Band 8+ service detection (0xFE95 / 0xFEE0 / 0xFEE1) with diagnostic reporting
+ * Implements:
+ * - Standard BLE Heart Rate Service (0x180D / 0x2A37) + Heart Rate Control Point (0x2A39) on-demand trigger
+ * - Standard BLE Battery (0x180F / 0x2A19) + Huami Battery Info (00000006)
+ * - Huami / Mi Band Realtime Steps, Distance, Calories (0xFEE0 / 00000007)
+ * - Huami AES-128-ECB Challenge-Response Auth (0xFEE1 / 00000009) when Auth Key is supplied
+ * - Huami Activity, Sleep (Deep/Light/REM), and Continuous Heart Rate History Fetch (00000004 & 00000005)
  */
 class EnoBleFitnessManager private constructor(private val appContext: Context) {
 
     companion object {
         private const val TAG = "ENO_BLE"
         private const val PREFS = "eno_ble_fitness"
+        private const val KEY_HISTORY_JSON = "ble_daily_history_json"
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_MEASUREMENT = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
+        private val UUID_HR_CONTROL_POINT = UUID.fromString("00002a39-0000-1000-8000-00805f9b34fb")
         private val UUID_BATTERY_SERVICE = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
         private val UUID_BATTERY_LEVEL = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
         private val UUID_DEVICE_INFO_SERVICE = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
         private val UUID_MANUFACTURER = UUID.fromString("00002a29-0000-1000-8000-00805f9b34fb")
         private val UUID_MODEL_NUMBER = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
 
-        // Huami / Mi Band legacy & Zepp services
+        // Huami / Mi Smart Band 4 / 5 / 6 GATT services & characteristics
         private val UUID_MI_BAND_SERVICE_1 = UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb")
         private val UUID_MI_BAND_SERVICE_2 = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
         private val UUID_XIAOMI_MI_WEAR = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
+        private val UUID_MI_FETCH_CONTROL = UUID.fromString("00000004-0000-3512-2118-0009af100700")
+        private val UUID_MI_ACTIVITY_DATA = UUID.fromString("00000005-0000-3512-2118-0009af100700")
+        private val UUID_MI_BATTERY_INFO = UUID.fromString("00000006-0000-3512-2118-0009af100700")
         private val UUID_MI_REALTIME_STEPS = UUID.fromString("00000007-0000-3512-2118-0009af100700")
+        private val UUID_MI_AUTH = UUID.fromString("00000009-0000-3512-2118-0009af100700")
 
         @Volatile
         private var instance: EnoBleFitnessManager? = null
@@ -78,6 +93,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var deviceName: String = prefs.getString("device_name", "") ?: ""
     @Volatile private var deviceAddress: String = prefs.getString("device_address", "") ?: ""
     @Volatile private var authKeyHex: String = prefs.getString("auth_key", "") ?: ""
+    @Volatile private var bleAuthenticated: Boolean = false
 
     @Volatile private var heartRateBpm: Int? = null
     @Volatile private var heartRateAt: String? = null
@@ -85,16 +101,25 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var heartRateMin: Int? = null
     @Volatile private var heartRateMax: Int? = null
     @Volatile private var heartRateAvg: Int? = null
-    private val hrSamplesToday = java.util.concurrent.CopyOnWriteArrayList<Int>()
+    private val hrSamplesToday = CopyOnWriteArrayList<Int>()
+
     @Volatile private var batteryPct: Int? = null
     @Volatile private var steps: Int? = null
     @Volatile private var distanceMeters: Int? = null
     @Volatile private var calories: Int? = null
+    @Volatile private var sleepMinutesToday: Int = 0
+    @Volatile private var sleepDetailToday: String? = null
     @Volatile private var manufacturer: String? = null
     @Volatile private var modelNumber: String? = null
     @Volatile private var protocolNote: String = ""
     @Volatile private var servicesSummary: List<String> = emptyList()
     @Volatile private var lastSyncMs: Long = 0L
+
+    // Huami activity/sleep/HR history streaming state
+    @Volatile private var historyFetching: Boolean = false
+    @Volatile private var historyFetchStartEpochSec: Long = 0L
+    @Volatile private var historySamplesReceived: Int = 0
+    private val historyRawRecords = mutableListOf<ByteArray>()
 
     private val discoveredDevices = ConcurrentHashMap<String, Map<String, Any?>>()
     private var activeScanCallback: ScanCallback? = null
@@ -102,11 +127,16 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
     private sealed class GattOp {
         data class Read(val ch: BluetoothGattCharacteristic) : GattOp()
+        data class Write(val ch: BluetoothGattCharacteristic, val data: ByteArray, val noResponse: Boolean = false) : GattOp()
         data class EnableNotify(val ch: BluetoothGattCharacteristic) : GattOp()
     }
 
     private val opQueue = ArrayDeque<GattOp>()
     @Volatile private var opInFlight = false
+
+    init {
+        loadTodayFromStoredHistory()
+    }
 
     fun hasPermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -165,8 +195,6 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         stopScanInternal()
         discoveredDevices.clear()
 
-        // 0. First, include currently connected BLE GATT devices (e.g. Xiaomi band held by Mi Fitness,
-        //    which won't advertise while connected!).
         try {
             val mgr = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val connectedGatt = mgr?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
@@ -187,7 +215,6 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             Log.w(TAG, "getConnectedDevices(GATT) failed: ${t.message}")
         }
 
-        // 1. Include already-bonded BLE/dual wearable devices (skip pure audio headsets/earbuds).
         try {
             for (dev in adapter.bondedDevices.orEmpty()) {
                 val addr = dev.address ?: continue
@@ -209,7 +236,6 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             Log.w(TAG, "bondedDevices failed: ${t.message}")
         }
 
-        // 2. Also run an active BLE scan for nearby advertising bands/HR monitors.
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
             onComplete(buildScanResult())
@@ -225,19 +251,21 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                     val devName = try { dev.name?.trim() } catch (_: Throwable) { null }
                     val name = scanName?.takeIf { it.isNotBlank() }
                         ?: devName?.takeIf { it.isNotBlank() }
-                        ?: return // skip unnamed BLE beacons
+                        ?: return
                     val svcUuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
                     val hasFitnessUuid = svcUuids.any {
                         it == UUID_HR_SERVICE || it == UUID_MI_BAND_SERVICE_1 || it == UUID_XIAOMI_MI_WEAR
                     }
                     val existing = discoveredDevices[addr]
                     val bonded = (existing?.get("bonded") as? Boolean) == true
+                    val connectedNow = (existing?.get("connectedNow") as? Boolean) == true
                     discoveredDevices[addr] = mapOf(
                         "address" to addr,
                         "name" to name,
                         "rssi" to result.rssi,
                         "bonded" to bonded,
-                        "likelyWearable" to (hasFitnessUuid || looksLikeWearable(name)),
+                        "connectedNow" to connectedNow,
+                        "likelyWearable" to (connectedNow || hasFitnessUuid || looksLikeWearable(name)),
                     )
                 } catch (_: Throwable) {}
             }
@@ -310,7 +338,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     private fun looksLikeWearable(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
         return listOf(
-            "xiaomi", "mi band", "smart band", "redmi", "watch", "band", "tian",
+            "xiaomi", "mi band", "mi smart band", "smart band", "redmi", "watch", "band", "tian",
             "m22", "m23", "m24", "bhr", "amazfit", "zepp", "garmin", "polar",
             "fitbit", "whoop", "galaxy fit", "huawei", "honor", "coros", "suunto", "hr", "heart"
         ).any { lower.contains(it) }
@@ -344,6 +372,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             .apply()
 
         state = "connecting"
+        bleAuthenticated = false
         protocolNote = "Connecting to $cleanName via BLE GATT..."
 
         return try {
@@ -362,8 +391,12 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     }
 
     fun saveAuthKey(key: String) {
-        authKeyHex = key.trim()
+        authKeyHex = key.trim().replace("0x", "").replace(" ", "")
         prefs.edit().putString("auth_key", authKeyHex).apply()
+        val g = gatt
+        if (g != null && state == "connected" && authKeyHex.length == 32) {
+            startHuamiAuth(g)
+        }
     }
 
     fun disconnect(forget: Boolean = false) {
@@ -376,6 +409,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             opQueue.clear()
             opInFlight = false
         }
+        historyFetching = false
+        bleAuthenticated = false
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -389,10 +424,16 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             heartRateBpm = null
             heartRateAt = null
             heartRateTsMs = 0L
+            heartRateMin = null
+            heartRateMax = null
+            heartRateAvg = null
+            hrSamplesToday.clear()
             batteryPct = null
             steps = null
             distanceMeters = null
             calories = null
+            sleepMinutesToday = 0
+            sleepDetailToday = null
             manufacturer = null
             modelNumber = null
             servicesSummary = emptyList()
@@ -403,11 +444,86 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     }
 
     @SuppressLint("MissingPermission")
+    fun triggerHeartRateNow(): Boolean {
+        val g = gatt ?: return false
+        if (state != "connected") return false
+        val hrSvc = g.getService(UUID_HR_SERVICE) ?: return false
+        val hrMeasure = hrSvc.getCharacteristic(UUID_HR_MEASUREMENT)
+        val hrCtrl = hrSvc.getCharacteristic(UUID_HR_CONTROL_POINT)
+        synchronized(opQueue) {
+            if (hrMeasure != null) opQueue.add(GattOp.EnableNotify(hrMeasure))
+            if (hrCtrl != null) {
+                // Standard Mi Band 4/5/6 HR trigger: stop continuous, start manual + continuous HR
+                opQueue.add(GattOp.Write(hrCtrl, byteArrayOf(0x15, 0x01, 0x00)))
+                opQueue.add(GattOp.Write(hrCtrl, byteArrayOf(0x15, 0x02, 0x01)))
+                opQueue.add(GattOp.Write(hrCtrl, byteArrayOf(0x15, 0x01, 0x01)))
+            }
+        }
+        if (!opInFlight) nextOp(g)
+        protocolNote = "Triggered live Heart Rate sensor on $deviceName..."
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    fun syncBandHistory(days: Int = 7): Boolean {
+        val g = gatt ?: return false
+        if (state != "connected") return false
+        val miSvc = g.getService(UUID_MI_BAND_SERVICE_1) ?: return false
+        val fetchCtrl = miSvc.getCharacteristic(UUID_MI_FETCH_CONTROL) ?: return false
+        val actData = miSvc.getCharacteristic(UUID_MI_ACTIVITY_DATA) ?: return false
+
+        historyFetching = true
+        historySamplesReceived = 0
+        synchronized(historyRawRecords) { historyRawRecords.clear() }
+
+        val startDt = LocalDateTime.now().minusDays(days.coerceIn(1, 30).toLong())
+        val year = startDt.year
+        val tzOffsetQuarterHours = (TimeZone.getDefault().getOffset(System.currentTimeMillis()) / (15 * 60 * 1000)).toByte()
+        val cmd = byteArrayOf(
+            0x01,
+            0x01,
+            (year and 0xFF).toByte(),
+            ((year shr 8) and 0xFF).toByte(),
+            startDt.monthValue.toByte(),
+            startDt.dayOfMonth.toByte(),
+            startDt.hour.toByte(),
+            startDt.minute.toByte(),
+            0x00,
+            tzOffsetQuarterHours,
+        )
+        Log.d(TAG, "Requesting Mi Band history from $startDt (days=$days)")
+        protocolNote = "Fetching $days-day sleep, HR & steps history from $deviceName..."
+
+        synchronized(opQueue) {
+            opQueue.add(GattOp.EnableNotify(fetchCtrl))
+            opQueue.add(GattOp.EnableNotify(actData))
+            opQueue.add(GattOp.Write(fetchCtrl, cmd))
+        }
+        if (!opInFlight) nextOp(g)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
     fun refreshNow(): Boolean {
         val g = gatt ?: return false
         if (state != "connected") return false
         enqueueStandardReads(g)
         return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startHuamiAuth(g: BluetoothGatt) {
+        val authSvc = g.getService(UUID_MI_BAND_SERVICE_2) ?: return
+        val authCh = authSvc.getCharacteristic(UUID_MI_AUTH) ?: return
+        val keyBytes = hexToBytes(authKeyHex)
+        if (keyBytes == null || keyBytes.size != 16) return
+        Log.d(TAG, "Starting Huami AES-128-ECB auth on 0xFEE1...")
+        protocolNote = "Authenticating with $deviceName using Auth Key..."
+        synchronized(opQueue) {
+            opQueue.add(GattOp.EnableNotify(authCh))
+            opQueue.add(GattOp.Write(authCh, byteArrayOf(0x02, 0x00), noResponse = true))
+        }
+        if (!opInFlight) nextOp(g)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -428,12 +544,13 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                     opQueue.clear()
                     opInFlight = false
                 }
+                historyFetching = false
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     state = if (status == BluetoothGatt.GATT_SUCCESS) "disconnected" else "error"
                     protocolNote = when (status) {
                         BluetoothGatt.GATT_SUCCESS -> "Disconnected from $deviceName."
-                        133 -> "BLE GATT busy (error 133). Another app (such as Mi Fitness) may hold the exclusive band connection."
-                        8 -> "Band connection timed out (out of range or held by Mi Fitness)."
+                        133 -> "BLE GATT busy (error 133). Retry or toggle Bluetooth."
+                        8 -> "Band connection timed out (out of range)."
                         else -> "Disconnected (GATT status $status)."
                     }
                     try { g.close() } catch (_: Throwable) {}
@@ -450,9 +567,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             }
             val names = mutableListOf<String>()
             var hasHr = false
-            var hasBat = false
-            var hasXiaomi = false
-            var hasMiSteps = false
+            var hasMiBand = false
+            var hasAuth = false
 
             for (svc in g.services) {
                 when (svc.uuid) {
@@ -460,31 +576,20 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                         hasHr = true
                         names.add("Heart Rate (0x180D)")
                     }
-                    UUID_BATTERY_SERVICE -> {
-                        hasBat = true
-                        names.add("Battery (0x180F)")
-                    }
+                    UUID_BATTERY_SERVICE -> names.add("Battery (0x180F)")
                     UUID_DEVICE_INFO_SERVICE -> names.add("Device Info (0x180A)")
-                    UUID_XIAOMI_MI_WEAR -> {
-                        hasXiaomi = true
-                        names.add("Xiaomi Mi Wear (0xFE95)")
-                    }
+                    UUID_XIAOMI_MI_WEAR -> names.add("Xiaomi Mi Wear (0xFE95)")
                     UUID_MI_BAND_SERVICE_1 -> {
-                        hasXiaomi = true
+                        hasMiBand = true
                         names.add("Mi Band (0xFEE0)")
-                        if (svc.getCharacteristic(UUID_MI_REALTIME_STEPS) != null) {
-                            hasMiSteps = true
-                        }
                     }
                     UUID_MI_BAND_SERVICE_2 -> {
-                        hasXiaomi = true
+                        hasAuth = true
                         names.add("Mi Auth (0xFEE1)")
                     }
                     else -> {
                         val shortHex = svc.uuid.toString().substring(4, 8).uppercase(Locale.ROOT)
-                        if (shortHex != "1800" && shortHex != "1801") {
-                            names.add("0x$shortHex")
-                        }
+                        if (shortHex != "1800" && shortHex != "1801") names.add("0x$shortHex")
                     }
                 }
             }
@@ -493,16 +598,19 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             Log.d(TAG, "Discovered BLE services on $deviceName: ${names.joinToString(", ")}")
 
             protocolNote = when {
-                hasHr && hasMiSteps -> "Live Heart Rate & Steps GATT active. (Sleep history requires Xiaomi Cloud or Health Connect.)"
-                hasHr -> "Standard BLE Heart Rate stream active (0x180D). Sleep history is not sent over BLE—use Xiaomi Cloud or Health Connect."
-                hasMiSteps -> "Mi Band steps service detected (0xFEE0); reading realtime counters."
-                hasXiaomi ->
-                    "Connected to Xiaomi encrypted band (${names.joinToString(", ")}). Note: BLE does not expose sleep history, and live HR over BLE requires turning on 'Heart rate broadcast / Share HR' on your band (or using Xiaomi Cloud for full HR & sleep history)."
-                hasBat -> "Connected (Battery & Device Info available; band is not broadcasting open BLE Heart Rate 0x180D)."
-                else -> "Connected (${g.services.size} GATT services: ${names.joinToString(", ")}). No open Heart Rate (0x180D) service exposed—enable HR Broadcast on the band or use Xiaomi Cloud."
+                hasHr && hasMiBand -> "Mi Band connected: live Heart Rate + Steps + Sleep history fetch ready."
+                hasHr -> "Standard BLE Heart Rate stream active (0x180D)."
+                hasMiBand -> "Mi Band service detected (0xFEE0); reading counters & history."
+                else -> "Connected (${g.services.size} GATT services)."
             }
 
             enqueueStandardReads(g)
+            if (hasAuth && authKeyHex.length == 32) {
+                startHuamiAuth(g)
+            } else if (hasMiBand) {
+                // Attempt history fetch immediately on the active link (works if already authenticated)
+                syncBandHistory(days = 7)
+            }
         }
 
         @Deprecated("Deprecated in API 33")
@@ -513,7 +621,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         ) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 @Suppress("DEPRECATION")
-                handleCharacteristicValue(characteristic.uuid, characteristic.value ?: ByteArray(0))
+                handleCharacteristicValue(g, characteristic.uuid, characteristic.value ?: ByteArray(0))
             }
             nextOp(g)
         }
@@ -525,8 +633,16 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             status: Int
         ) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                handleCharacteristicValue(characteristic.uuid, value)
+                handleCharacteristicValue(g, characteristic.uuid, value)
             }
+            nextOp(g)
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
             nextOp(g)
         }
 
@@ -536,7 +652,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             characteristic: BluetoothGattCharacteristic
         ) {
             @Suppress("DEPRECATION")
-            handleCharacteristicValue(characteristic.uuid, characteristic.value ?: ByteArray(0))
+            handleCharacteristicValue(g, characteristic.uuid, characteristic.value ?: ByteArray(0))
         }
 
         override fun onCharacteristicChanged(
@@ -544,7 +660,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            handleCharacteristicValue(characteristic.uuid, value)
+            handleCharacteristicValue(g, characteristic.uuid, value)
         }
 
         override fun onDescriptorWrite(
@@ -559,8 +675,15 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @SuppressLint("MissingPermission")
     private fun enqueueStandardReads(g: BluetoothGatt) {
         synchronized(opQueue) {
-            g.getService(UUID_HR_SERVICE)?.getCharacteristic(UUID_HR_MEASUREMENT)?.let {
-                opQueue.add(GattOp.EnableNotify(it))
+            g.getService(UUID_HR_SERVICE)?.let { hrSvc ->
+                hrSvc.getCharacteristic(UUID_HR_MEASUREMENT)?.let {
+                    opQueue.add(GattOp.EnableNotify(it))
+                }
+                // Trigger on-demand HR sensor right away so live BPM starts immediately!
+                hrSvc.getCharacteristic(UUID_HR_CONTROL_POINT)?.let { ctrl ->
+                    opQueue.add(GattOp.Write(ctrl, byteArrayOf(0x15, 0x02, 0x01)))
+                    opQueue.add(GattOp.Write(ctrl, byteArrayOf(0x15, 0x01, 0x01)))
+                }
             }
             g.getService(UUID_BATTERY_SERVICE)?.getCharacteristic(UUID_BATTERY_LEVEL)?.let {
                 opQueue.add(GattOp.Read(it))
@@ -569,14 +692,15 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 info.getCharacteristic(UUID_MANUFACTURER)?.let { opQueue.add(GattOp.Read(it)) }
                 info.getCharacteristic(UUID_MODEL_NUMBER)?.let { opQueue.add(GattOp.Read(it)) }
             }
-            g.getService(UUID_MI_BAND_SERVICE_1)?.getCharacteristic(UUID_MI_REALTIME_STEPS)?.let {
-                opQueue.add(GattOp.Read(it))
-                opQueue.add(GattOp.EnableNotify(it))
+            g.getService(UUID_MI_BAND_SERVICE_1)?.let { miSvc ->
+                miSvc.getCharacteristic(UUID_MI_BATTERY_INFO)?.let { opQueue.add(GattOp.Read(it)) }
+                miSvc.getCharacteristic(UUID_MI_REALTIME_STEPS)?.let {
+                    opQueue.add(GattOp.Read(it))
+                    opQueue.add(GattOp.EnableNotify(it))
+                }
             }
         }
-        if (!opInFlight) {
-            nextOp(g)
-        }
+        if (!opInFlight) nextOp(g)
     }
 
     @SuppressLint("MissingPermission")
@@ -595,6 +719,24 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             when (op) {
                 is GattOp.Read -> {
                     if (!g.readCharacteristic(op.ch)) nextOp(g)
+                }
+                is GattOp.Write -> {
+                    val writeType = if (op.noResponse) {
+                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    } else {
+                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val rc = g.writeCharacteristic(op.ch, op.data, writeType)
+                        if (rc != android.bluetooth.BluetoothStatusCodes.SUCCESS) nextOp(g)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        op.ch.writeType = writeType
+                        @Suppress("DEPRECATION")
+                        op.ch.value = op.data
+                        @Suppress("DEPRECATION")
+                        if (!g.writeCharacteristic(op.ch)) nextOp(g)
+                    }
                 }
                 is GattOp.EnableNotify -> {
                     g.setCharacteristicNotification(op.ch, true)
@@ -619,7 +761,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         }
     }
 
-    private fun handleCharacteristicValue(uuid: UUID, bytes: ByteArray) {
+    @SuppressLint("MissingPermission")
+    private fun handleCharacteristicValue(g: BluetoothGatt, uuid: UUID, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         lastSyncMs = System.currentTimeMillis()
         when (uuid) {
@@ -649,6 +792,12 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 val pct = bytes[0].toInt() and 0xFF
                 if (pct in 0..100) batteryPct = pct
             }
+            UUID_MI_BATTERY_INFO -> {
+                if (bytes.size >= 2) {
+                    val pct = bytes[1].toInt() and 0xFF
+                    if (pct in 0..100) batteryPct = pct
+                }
+            }
             UUID_MANUFACTURER -> {
                 manufacturer = bytes.toString(Charsets.UTF_8).trim().takeIf { it.isNotBlank() }
             }
@@ -656,8 +805,6 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 modelNumber = bytes.toString(Charsets.UTF_8).trim().takeIf { it.isNotBlank() }
             }
             UUID_MI_REALTIME_STEPS -> {
-                // Huami / Mi Band realtime steps packet: byte 0 = header, bytes 1..4 = uint32 LE steps,
-                // bytes 5..8 = uint32 LE meters, bytes 9..12 = uint32 LE kcal.
                 if (bytes.size >= 5) {
                     val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                     val s = buf.getInt(1)
@@ -670,8 +817,247 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                         val c = buf.getInt(9)
                         if (c in 0..50_000) calories = c
                     }
+                    Log.d(TAG, "Mi Band realtime steps=$steps dist=${distanceMeters}m kcal=$calories")
                 }
             }
+            UUID_MI_AUTH -> {
+                handleHuamiAuthResponse(g, bytes)
+            }
+            UUID_MI_FETCH_CONTROL -> {
+                handleHuamiFetchControl(g, bytes)
+            }
+            UUID_MI_ACTIVITY_DATA -> {
+                handleHuamiActivityPacket(bytes)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleHuamiAuthResponse(g: BluetoothGatt, bytes: ByteArray) {
+        if (bytes.size < 3 || bytes[0] != 0x10.toByte()) return
+        val cmd = bytes[1].toInt() and 0xFF
+        val status = bytes[2].toInt() and 0xFF
+        Log.d(TAG, "Huami Auth response cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
+        if (cmd == 0x02 && status == 0x01 && bytes.size >= 19) {
+            val challenge = bytes.copyOfRange(3, 19)
+            val keyBytes = hexToBytes(authKeyHex) ?: return
+            try {
+                val cipher = Cipher.getInstance("AES/ECB/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"))
+                val encrypted = cipher.doFinal(challenge)
+                val payload = ByteArray(18)
+                payload[0] = 0x03
+                payload[1] = 0x00
+                System.arraycopy(encrypted, 0, payload, 2, 16)
+                val authCh = g.getService(UUID_MI_BAND_SERVICE_2)?.getCharacteristic(UUID_MI_AUTH) ?: return
+                synchronized(opQueue) {
+                    opQueue.add(GattOp.Write(authCh, payload, noResponse = true))
+                }
+                if (!opInFlight) nextOp(g)
+            } catch (t: Throwable) {
+                protocolNote = "AES auth error: ${t.message}"
+            }
+        } else if (cmd == 0x03 && status == 0x01) {
+            bleAuthenticated = true
+            protocolNote = "Authenticated with $deviceName! Fetching sleep, HR & steps history..."
+            Log.d(TAG, "Huami AES-128-ECB Auth SUCCEEDED!")
+            enqueueStandardReads(g)
+            syncBandHistory(days = 14)
+        } else if (cmd == 0x03) {
+            bleAuthenticated = false
+            protocolNote = "Mi Band Auth Key rejected (status 0x${status.toString(16)}). Check your 32-hex Auth Key."
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleHuamiFetchControl(g: BluetoothGatt, bytes: ByteArray) {
+        if (bytes.size < 3 || bytes[0] != 0x10.toByte()) return
+        val cmd = bytes[1].toInt() and 0xFF
+        val status = bytes[2].toInt() and 0xFF
+        Log.d(TAG, "Huami FetchControl cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
+        when {
+            cmd == 0x01 && status == 0x01 && bytes.size >= 15 -> {
+                val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val totalBytes = buf.getInt(3)
+                val year = buf.getShort(7).toInt() and 0xFFFF
+                val month = (bytes[9].toInt() and 0xFF).coerceIn(1, 12)
+                val day = (bytes[10].toInt() and 0xFF).coerceIn(1, 31)
+                val hour = (bytes[11].toInt() and 0xFF).coerceIn(0, 23)
+                val minute = (bytes[12].toInt() and 0xFF).coerceIn(0, 59)
+                val second = (bytes[13].toInt() and 0xFF).coerceIn(0, 59)
+                historyFetchStartEpochSec = runCatching {
+                    LocalDateTime.of(year, month, day, hour, minute, second)
+                        .atZone(ZoneId.systemDefault())
+                        .toEpochSecond()
+                }.getOrElse { System.currentTimeMillis() / 1000L - 86400L }
+                Log.d(TAG, "Band history header: totalBytes=$totalBytes start=$year-$month-$day $hour:$minute")
+                if (totalBytes > 0) {
+                    val fetchCtrl = g.getService(UUID_MI_BAND_SERVICE_1)?.getCharacteristic(UUID_MI_FETCH_CONTROL)
+                    if (fetchCtrl != null) {
+                        synchronized(opQueue) { opQueue.add(GattOp.Write(fetchCtrl, byteArrayOf(0x02))) }
+                        if (!opInFlight) nextOp(g)
+                    }
+                } else {
+                    historyFetching = false
+                    protocolNote = "Band has no new un-synced history packets."
+                }
+            }
+            cmd == 0x02 && status == 0x01 -> {
+                // Streaming finished!
+                historyFetching = false
+                decodeAndPersistHistory()
+            }
+            status == 0x04 -> {
+                historyFetching = false
+                protocolNote = "Band requires Auth Key (0xFEE1) to unlock sleep & HR history. Live HR (0x180D) still works!"
+            }
+        }
+    }
+
+    private fun handleHuamiActivityPacket(bytes: ByteArray) {
+        // Packet format: byte 0 = packet sequence counter, followed by up to 4 x 4-byte minute samples
+        if (bytes.size < 5) return
+        val sampleCount = (bytes.size - 1) / 4
+        synchronized(historyRawRecords) {
+            for (i in 0 until sampleCount) {
+                val offset = 1 + i * 4
+                historyRawRecords.add(bytes.copyOfRange(offset, offset + 4))
+            }
+            historySamplesReceived = historyRawRecords.size
+        }
+    }
+
+    private fun decodeAndPersistHistory() {
+        val records = synchronized(historyRawRecords) { historyRawRecords.toList() }
+        if (records.isEmpty()) {
+            protocolNote = "Band history sync complete (0 new minute samples)."
+            return
+        }
+        val zone = ZoneId.systemDefault()
+        val startSec = if (historyFetchStartEpochSec > 0L) historyFetchStartEpochSec else (System.currentTimeMillis() / 1000L - records.size * 60L)
+
+        data class DayAgg(
+            var steps: Int = 0,
+            var deepMin: Int = 0,
+            var lightMin: Int = 0,
+            var remMin: Int = 0,
+            val hrs: MutableList<Int> = mutableListOf(),
+        )
+
+        val byDay = linkedMapOf<String, DayAgg>()
+        for (i in records.indices) {
+            val rec = records[i]
+            val kind = rec[0].toInt() and 0xFF
+            val stp = rec[2].toInt() and 0xFF
+            val hr = rec[3].toInt() and 0xFF
+            val tsSec = startSec + i * 60L
+            val dt = Instant.ofEpochSecond(tsSec).atZone(zone).toLocalDateTime()
+            // Attribute overnight sleep (after 20:00) to next morning's wake-up date
+            val isSleep = kind == 112 || kind == 121 || kind == 122 || kind == 123
+            val dayKey = if (isSleep && dt.hour >= 20) {
+                dt.toLocalDate().plusDays(1).toString()
+            } else {
+                dt.toLocalDate().toString()
+            }
+            val agg = byDay.getOrPut(dayKey) { DayAgg() }
+            if (stp in 1..250) agg.steps += stp
+            when (kind) {
+                122 -> agg.deepMin++
+                123 -> agg.remMin++
+                112, 121 -> agg.lightMin++
+            }
+            if (hr in 25..240) agg.hrs.add(hr)
+        }
+
+        // Merge with previously stored BLE history JSON
+        val existingRoot = runCatching {
+            JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+
+        for ((dayKey, agg) in byDay) {
+            val sleepTotal = agg.deepMin + agg.lightMin + agg.remMin
+            val prev = existingRoot.optJSONObject(dayKey)
+            val obj = JSONObject().apply {
+                put("steps", maxOf(agg.steps, prev?.optInt("steps", 0) ?: 0))
+                put("sleepMinutes", maxOf(sleepTotal, prev?.optInt("sleepMinutes", 0) ?: 0))
+                put("deepMin", maxOf(agg.deepMin, prev?.optInt("deepMin", 0) ?: 0))
+                put("lightMin", maxOf(agg.lightMin, prev?.optInt("lightMin", 0) ?: 0))
+                put("remMin", maxOf(agg.remMin, prev?.optInt("remMin", 0) ?: 0))
+                if (agg.hrs.isNotEmpty()) {
+                    put("heartRateMin", agg.hrs.min())
+                    put("heartRateMax", agg.hrs.max())
+                    put("heartRateAvg", agg.hrs.average().toInt())
+                } else if (prev != null && prev.has("heartRateAvg")) {
+                    put("heartRateMin", prev.optInt("heartRateMin"))
+                    put("heartRateMax", prev.optInt("heartRateMax"))
+                    put("heartRateAvg", prev.optInt("heartRateAvg"))
+                }
+            }
+            existingRoot.put(dayKey, obj)
+        }
+
+        prefs.edit().putString(KEY_HISTORY_JSON, existingRoot.toString()).apply()
+        loadTodayFromStoredHistory()
+        protocolNote = "Synced ${records.size} minute samples (${byDay.size} day(s) of steps, sleep & HR) directly from $deviceName!"
+        Log.d(TAG, protocolNote)
+    }
+
+    private fun loadTodayFromStoredHistory() {
+        val todayKey = LocalDate.now().toString()
+        val root = runCatching {
+            JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
+        }.getOrNull() ?: return
+        val obj = root.optJSONObject(todayKey) ?: return
+        val s = obj.optInt("steps", 0)
+        if (s > (steps ?: 0)) steps = s
+        val sl = obj.optInt("sleepMinutes", 0)
+        if (sl > 0) {
+            sleepMinutesToday = sl
+            val d = obj.optInt("deepMin", 0)
+            val l = obj.optInt("lightMin", 0)
+            val r = obj.optInt("remMin", 0)
+            val parts = mutableListOf<String>()
+            if (d > 0) parts.add("Deep ${d}m")
+            if (l > 0) parts.add("Light ${l}m")
+            if (r > 0) parts.add("REM ${r}m")
+            sleepDetailToday = if (parts.isNotEmpty()) parts.joinToString(" · ") else "BLE Band"
+        }
+        if (heartRateAvg == null && obj.has("heartRateAvg")) {
+            heartRateMin = obj.optInt("heartRateMin").takeIf { it > 0 }
+            heartRateMax = obj.optInt("heartRateMax").takeIf { it > 0 }
+            heartRateAvg = obj.optInt("heartRateAvg").takeIf { it > 0 }
+        }
+    }
+
+    fun getStoredHistoryDays(): Map<String, Map<String, Any?>> {
+        val root = runCatching {
+            JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
+        }.getOrNull() ?: return emptyMap()
+        val out = mutableMapOf<String, Map<String, Any?>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val obj = root.optJSONObject(k) ?: continue
+            out[k] = mapOf(
+                "steps" to obj.optInt("steps", 0),
+                "sleepMinutes" to obj.optInt("sleepMinutes", 0),
+                "heartRateMin" to obj.optInt("heartRateMin", -1).takeIf { it > 0 },
+                "heartRateMax" to obj.optInt("heartRateMax", -1).takeIf { it > 0 },
+                "heartRateAvg" to obj.optInt("heartRateAvg", -1).takeIf { it > 0 },
+            )
+        }
+        return out
+    }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        val clean = hex.trim().replace("0x", "").replace(" ", "")
+        if (clean.length % 2 != 0) return null
+        return try {
+            ByteArray(clean.length / 2) { i ->
+                clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -682,9 +1068,12 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             "bluetoothEnabled" to isBluetoothEnabled(),
             "state" to state,
             "connected" to (state == "connected"),
+            "authenticated" to bleAuthenticated,
+            "historyFetching" to historyFetching,
+            "historySamplesReceived" to historySamplesReceived,
             "deviceName" to deviceName,
             "deviceAddress" to deviceAddress,
-            "hasAuthKey" to authKeyHex.isNotBlank(),
+            "hasAuthKey" to (authKeyHex.length == 32),
             "heartRateBpm" to if (freshHr) heartRateBpm else null,
             "heartRateAt" to if (freshHr) heartRateAt else null,
             "heartRateMin" to heartRateMin,
@@ -694,6 +1083,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             "steps" to steps,
             "distanceKm" to distanceMeters?.let { (it / 100.0).toInt() / 10.0 },
             "calories" to calories,
+            "sleepMinutes" to sleepMinutesToday,
+            "sleepDetail" to sleepDetailToday,
             "manufacturer" to manufacturer,
             "modelNumber" to modelNumber,
             "services" to servicesSummary,

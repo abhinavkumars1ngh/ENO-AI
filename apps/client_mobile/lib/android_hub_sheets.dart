@@ -359,17 +359,27 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
       final hrMin = snap['heartRateMin'] as int?;
       final hrMax = snap['heartRateMax'] as int?;
       final hrAvg = snap['heartRateAvg'] as int?;
+      final bSteps = (snap['steps'] as int?) ?? 0;
+      final bSleep = (snap['sleepMinutes'] as int?) ?? 0;
+      final bSleepDetail = snap['sleepDetail'] as String?;
       final selected = (_data['selectedHealthSource'] as String?) ?? '';
       final allowBle = selected.isEmpty || selected == 'eno:ble';
       setState(() {
         final next = Map<String, dynamic>.from(_data);
         next['ble'] = snap;
-        if (allowBle && bpm != null) {
-          next['heartRateBpm'] = bpm;
-          next['heartRateAt'] = 'BLE Live · ${hrAt ?? 'now'}';
+        if (allowBle) {
+          if (bpm != null) {
+            next['heartRateBpm'] = bpm;
+            next['heartRateAt'] = 'BLE Live · ${hrAt ?? 'now'}';
+          }
           if (hrMin != null) next['heartRateMin'] = hrMin;
           if (hrMax != null) next['heartRateMax'] = hrMax;
           if (hrAvg != null) next['heartRateAvg'] = hrAvg;
+          if (bSteps > ((next['steps'] as int?) ?? 0)) next['steps'] = bSteps;
+          if (bSleep > ((next['sleepMinutes'] as int?) ?? 0)) {
+            next['sleepMinutes'] = bSleep;
+            if (bSleepDetail != null) next['sleepDetail'] = bSleepDetail;
+          }
         }
         _data = next;
       });
@@ -1627,12 +1637,47 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                         : const Icon(Icons.bluetooth_searching, size: 18),
                     label: Text(_bleScanning ? 'Scanning...' : 'Scan Bands'),
                   ),
-                  if (bleConnected)
+                  if (bleConnected) ...[
+                    FilledButton.icon(
+                      onPressed: _bleBusy
+                          ? null
+                          : () async {
+                              await _androidToolsChannel
+                                  .invokeMethod<bool>('bleTriggerHr')
+                                  .catchError((_) => false);
+                              if (!mounted) return;
+                              setState(() {
+                                _bleMessage =
+                                    'Heart rate sensor triggered on band — watch Today tab for live BPM.';
+                              });
+                            },
+                      icon: const Icon(Icons.favorite, size: 16),
+                      label: const Text('Measure HR'),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _bleBusy
+                          ? null
+                          : () async {
+                              await _androidToolsChannel
+                                  .invokeMethod<bool>('bleSyncHistory', {
+                                    'days': 14,
+                                  })
+                                  .catchError((_) => false);
+                              if (!mounted) return;
+                              setState(() {
+                                _bleMessage =
+                                    'Syncing 14-day sleep, HR & steps history directly from band...';
+                              });
+                            },
+                      icon: const Icon(Icons.download_outlined, size: 16),
+                      label: const Text('Sync Band History'),
+                    ),
                     OutlinedButton.icon(
                       onPressed: _bleBusy ? null : () => _disconnectBle(forget: false),
                       icon: const Icon(Icons.link_off, size: 18),
                       label: const Text('Disconnect'),
                     ),
+                  ],
                   TextButton(
                     onPressed: () =>
                         setState(() => _showBleKeyField = !_showBleKeyField),

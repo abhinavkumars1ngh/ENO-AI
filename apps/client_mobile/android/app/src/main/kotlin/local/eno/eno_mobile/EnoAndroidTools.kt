@@ -346,6 +346,11 @@ class EnoAndroidTools(private val activity: Activity) {
                         safeSuccess(result, true)
                     }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
+                    "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())
+                    "bleSyncHistory" -> {
+                        val days = (call.argument<Number>("days"))?.toInt() ?: 14
+                        safeSuccess(result, bleManager.syncBandHistory(days))
+                    }
                     "bleDisconnect" -> {
                         val forget = call.argument<Boolean>("forget") ?: false
                         bleManager.disconnect(forget)
@@ -1377,6 +1382,8 @@ class EnoAndroidTools(private val activity: Activity) {
             val bSteps = (bleSnap["steps"] as? Int) ?: 0
             val bCal = (bleSnap["calories"] as? Int) ?: 0
             val bDist = (bleSnap["distanceKm"] as? Number)?.toDouble() ?: 0.0
+            val bSleep = (bleSnap["sleepMinutes"] as? Int) ?: 0
+            val bSleepDetail = bleSnap["sleepDetail"] as? String
             if (bHr != null) {
                 hrBpm = bHr
                 hrAt = "BLE Live · ${(bleSnap["heartRateAt"] as? String) ?: "now"}"
@@ -1387,7 +1394,11 @@ class EnoAndroidTools(private val activity: Activity) {
             if (bSteps > steps) steps = bSteps
             if (bCal > activeCal) activeCal = bCal
             if (bDist > distanceKm) distanceKm = bDist
-            if (bHr != null || bSteps > 0) {
+            if (bSleep > sleepMin) {
+                sleepMin = bSleep
+                if (!bSleepDetail.isNullOrBlank()) merged["sleepDetail"] = bSleepDetail
+            }
+            if (bHr != null || bSteps > 0 || bSleep > 0) {
                 val bleName = (bleSnap["deviceName"] as? String)?.takeIf { it.isNotBlank() } ?: "BLE Band"
                 sources.add("BLE ($bleName)")
             }
@@ -1641,6 +1652,28 @@ class EnoAndroidTools(private val activity: Activity) {
                             )
                         )
                     }
+                }
+            }
+        }
+
+        // 2b. Merge Direct BLE Band stored multi-day history (steps, sleep, HR)
+        val allowBleHist = selectedPkg.isEmpty() || selectedPkg == "eno:ble"
+        if (allowBleHist) {
+            val bleDays = runCatching { bleManager.getStoredHistoryDays() }.getOrElse { emptyMap() }
+            for ((dateStr, bm) in bleDays) {
+                val d = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: continue
+                val b = buckets[d] ?: continue
+                val bSteps = (bm["steps"] as? Number)?.toLong() ?: 0L
+                val bSleep = (bm["sleepMinutes"] as? Number)?.toLong() ?: 0L
+                val bHrAvg = (bm["heartRateAvg"] as? Number)?.toLong()
+                val bHrMin = (bm["heartRateMin"] as? Number)?.toLong()
+                val bHrMax = (bm["heartRateMax"] as? Number)?.toLong()
+                if (bSteps > b.steps) b.steps = bSteps
+                if (bSleep > b.sleepMinutes) b.sleepMinutes = bSleep
+                if (b.hrSamples.isEmpty()) {
+                    if (bHrMin != null && bHrMin in 25L..240L) b.hrSamples.add(bHrMin)
+                    if (bHrAvg != null && bHrAvg in 25L..240L) b.hrSamples.add(bHrAvg)
+                    if (bHrMax != null && bHrMax in 25L..240L) b.hrSamples.add(bHrMax)
                 }
             }
         }
