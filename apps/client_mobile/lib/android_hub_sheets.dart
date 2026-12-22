@@ -391,6 +391,15 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     );
   }
 
+  Future<void> _selectSource(String packageName) async {
+    try {
+      await _androidToolsChannel.invokeMethod<bool>('setHealthSource', {
+        'packageName': packageName,
+      });
+    } catch (_) {}
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -424,6 +433,17 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     final dataSources = ((_data['dataSources'] as List?) ?? const [])
         .map((e) => '$e')
         .where((e) => e.isNotEmpty)
+        .toList();
+    final selectedSource = (_data['selectedHealthSource'] as String?) ?? '';
+    final availableSources = ((_data['availableHealthSources'] as List?) ?? const [])
+        .whereType<Map>()
+        .map(
+          (m) => (
+            packageName: '${m['packageName'] ?? ''}',
+            label: '${m['label'] ?? ''}',
+          ),
+        )
+        .where((s) => s.label.isNotEmpty)
         .toList();
 
     final stepGoal = 10000;
@@ -554,6 +574,33 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   ],
                 )
               else ...[
+                if (availableSources.length > 1) ...[
+                  Text(
+                    'Data source',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final src in availableSources)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(src.label),
+                              selected: selectedSource == src.packageName,
+                              onSelected: (_) => _selectSource(src.packageName),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   children: [
                     Expanded(
@@ -683,13 +730,16 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                     children: [
                       Text(
                         dataSources.isNotEmpty
-                            ? 'Health Connect sources: ${dataSources.join(' · ')}'
-                            : 'No Health Connect records found yet',
+                            ? 'Active Health Connect sources: ${dataSources.join(' · ')}'
+                            : (selectedSource.isNotEmpty
+                                  ? 'No records written to Health Connect by this source yet.'
+                                  : 'No Health Connect records found yet.'),
                         style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (!dataSources.any((s) => s.toLowerCase().contains('mi fitness'))) ...[
+                      if (dataSources.isEmpty ||
+                          !dataSources.any((s) => s.toLowerCase().contains('mi fitness'))) ...[
                         const SizedBox(height: 4),
                         Text(
                           'Using Mi Fitness? Open Mi Fitness → Profile → Third-party data → Health Connect → Connect & Allow all, then pull down to sync your band and tap Refresh here.',

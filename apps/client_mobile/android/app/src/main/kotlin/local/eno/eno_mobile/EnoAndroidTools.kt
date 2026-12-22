@@ -3,6 +3,7 @@ package local.eno.eno_mobile
 import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -46,6 +47,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -261,6 +263,18 @@ class EnoAndroidTools(private val activity: Activity) {
                     "addCalendarEvent" -> handleAddCalendarEvent(call, result)
                     "readHealth" -> handleReadHealth(result)
                     "getHealthSummary" -> handleGetHealthSummary(result)
+                    "setHealthSource" -> {
+                        val pkg = (call.argument<String>("packageName") ?: "").trim()
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putString("selected_source_pkg", pkg)
+                                    .apply()
+                            }
+                            safeSuccess(result, true)
+                        }
+                    }
                     "requestHealthPermissions" -> handleRequestHealthPermissions(result)
                     "openHealthSettings" -> safeSuccess(result, openHealthSettingsIntent())
                     "openAppSettings" -> {
@@ -609,10 +623,66 @@ class EnoAndroidTools(private val activity: Activity) {
             pkg.contains("xiaomi.hm.health", ignoreCase = true) -> "Mi Fitness"
         pkg.contains("shealth", ignoreCase = true) -> "Samsung Health"
         pkg.contains("apps.fitness", ignoreCase = true) -> "Google Fit"
+        pkg.contains("healthsync", ignoreCase = true) -> "Health Sync"
         pkg.contains("fitbit", ignoreCase = true) -> "Fitbit"
         pkg.contains("garmin", ignoreCase = true) -> "Garmin Connect"
         pkg.contains("zepp", ignoreCase = true) || pkg.contains("huami", ignoreCase = true) -> "Zepp"
         else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+
+    private fun getSelectedHealthSourcePackage(): String {
+        return activity.getSharedPreferences("eno_health_prefs", Context.MODE_PRIVATE)
+            .getString("selected_source_pkg", "")
+            ?.trim()
+            ?: ""
+    }
+
+    private fun buildAvailableHealthSources(seenPackages: Set<String>): List<Map<String, String>> {
+        val known = listOf(
+            "com.xiaomi.wearable" to "Mi Fitness",
+            "com.mi.health" to "Mi Fitness",
+            "com.sec.android.app.shealth" to "Samsung Health",
+            "com.google.android.apps.fitness" to "Google Fit",
+            "nl.appyhapps.healthsync" to "Health Sync",
+            "com.fitbit.FitbitMobile" to "Fitbit",
+            "com.garmin.android.apps.connectmobile" to "Garmin Connect",
+            "com.huami.watch.hmwatchmanager" to "Zepp",
+        )
+        val pm = activity.packageManager
+        val out = mutableListOf<Map<String, String>>(
+            mapOf("packageName" to "", "label" to "All (Auto)")
+        )
+        val addedPkgs = mutableSetOf<String>("")
+        val addedLabels = mutableSetOf<String>("All (Auto)")
+
+        fun isInstalled(pkg: String): Boolean = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        for ((pkg, label) in known) {
+            if ((seenPackages.contains(pkg) || isInstalled(pkg)) && addedPkgs.add(pkg)) {
+                val display = if (addedLabels.add(label)) label else "$label ($pkg)"
+                out.add(mapOf("packageName" to pkg, "label" to display))
+            }
+        }
+        for (pkg in seenPackages) {
+            if (addedPkgs.add(pkg)) {
+                out.add(mapOf("packageName" to pkg, "label" to friendlyHealthSource(pkg)))
+            }
+        }
+        val selected = getSelectedHealthSourcePackage()
+        if (selected.isNotEmpty() && addedPkgs.add(selected)) {
+            out.add(mapOf("packageName" to selected, "label" to friendlyHealthSource(selected)))
+        }
+        return out
     }
 
     private suspend fun collectFullHealthData(
@@ -625,8 +695,22 @@ class EnoAndroidTools(private val activity: Activity) {
         val last36h = now.minus(36, ChronoUnit.HOURS)
         val last7d = now.minus(7, ChronoUnit.DAYS)
         val last30d = now.minus(30, ChronoUnit.DAYS)
+        val selectedPkg = getSelectedHealthSourcePackage()
+        val originFilter: Set<DataOrigin> = if (selectedPkg.isNotEmpty()) {
+            setOf(DataOrigin(selectedPkg))
+        } else {
+            emptySet()
+        }
         val sources = linkedSetOf<String>()
+        val seenPackages = linkedSetOf<String>()
         val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+
+        fun recordOrigin(pkg: String) {
+            if (pkg.isNotBlank()) {
+                seenPackages.add(pkg)
+                sources.add(friendlyHealthSource(pkg))
+            }
+        }
 
         // 1. Activity (today)
         var steps = 0
@@ -656,6 +740,7 @@ class EnoAndroidTools(private val activity: Activity) {
                     AggregateRequest(
                         metrics = metrics,
                         timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                        dataOriginFilter = originFilter,
                     )
                 )
                 steps = (agg[StepsRecord.COUNT_TOTAL] ?: 0L).toInt()
@@ -663,7 +748,7 @@ class EnoAndroidTools(private val activity: Activity) {
                 activeCalories = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.roundToInt() ?: 0
                 distanceKm = ((agg[DistanceRecord.DISTANCE_TOTAL]?.inKilometers ?: 0.0) * 100.0).roundToInt() / 100.0
                 floors = ((agg[FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL] ?: 0.0) * 10.0).roundToInt() / 10.0
-                agg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
+                agg.dataOrigins.forEach { recordOrigin(it.packageName) }
             }
         } catch (t: Throwable) {
             android.util.Log.w("ENO_HEALTH", "Activity aggregate failed: ${t.message}")
@@ -676,12 +761,13 @@ class EnoAndroidTools(private val activity: Activity) {
                     ReadRecordsRequest(
                         recordType = ExerciseSessionRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                        dataOriginFilter = originFilter,
                         ascendingOrder = false,
                         pageSize = 30,
                     )
                 ).records
                 for (rec in sessions) {
-                    sources.add(friendlyHealthSource(rec.metadata.dataOrigin.packageName))
+                    recordOrigin(rec.metadata.dataOrigin.packageName)
                     val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().coerceAtLeast(1).toInt()
                     workouts.add(
                         mapOf(
@@ -706,21 +792,23 @@ class EnoAndroidTools(private val activity: Activity) {
                     AggregateRequest(
                         metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
                         timeRangeFilter = TimeRangeFilter.between(last36h, now),
+                        dataOriginFilter = originFilter,
                     )
                 )
                 sleepMinutes = sleepAgg[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()?.toInt() ?: 0
-                sleepAgg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
+                sleepAgg.dataOrigins.forEach { recordOrigin(it.packageName) }
 
                 val sleeps = client.readRecords(
                     ReadRecordsRequest(
                         recordType = SleepSessionRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(last36h, now),
+                        dataOriginFilter = originFilter,
                         ascendingOrder = false,
                         pageSize = 10,
                     )
                 ).records
                 for (s in sleeps) {
-                    sources.add(friendlyHealthSource(s.metadata.dataOrigin.packageName))
+                    recordOrigin(s.metadata.dataOrigin.packageName)
                 }
                 val latestSleep = sleeps.firstOrNull()
                 if (sleepMinutes <= 0 && latestSleep != null) {
@@ -776,25 +864,27 @@ class EnoAndroidTools(private val activity: Activity) {
                             HeartRateRecord.BPM_AVG,
                         ),
                         timeRangeFilter = TimeRangeFilter.between(startOfDay, now),
+                        dataOriginFilter = originFilter,
                     )
                 )
                 heartRateMin = hrAgg[HeartRateRecord.BPM_MIN]?.toInt()
                 heartRateMax = hrAgg[HeartRateRecord.BPM_MAX]?.toInt()
                 heartRateAvg = hrAgg[HeartRateRecord.BPM_AVG]?.toInt()
-                hrAgg.dataOrigins.forEach { sources.add(friendlyHealthSource(it.packageName)) }
+                hrAgg.dataOrigins.forEach { recordOrigin(it.packageName) }
 
                 // Read newest HR records (descending) to get the exact latest sample + timestamp
                 val recs = client.readRecords(
                     ReadRecordsRequest(
                         recordType = HeartRateRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(last7d, now),
+                        dataOriginFilter = originFilter,
                         ascendingOrder = false,
                         pageSize = 50,
                     )
                 ).records
                 var newestSample: HeartRateRecord.Sample? = null
                 for (r in recs) {
-                    sources.add(friendlyHealthSource(r.metadata.dataOrigin.packageName))
+                    recordOrigin(r.metadata.dataOrigin.packageName)
                     val candidate = r.samples.maxByOrNull { it.time }
                     if (candidate != null && (newestSample == null || candidate.time.isAfter(newestSample.time))) {
                         newestSample = candidate
@@ -1065,6 +1155,8 @@ class EnoAndroidTools(private val activity: Activity) {
             "cycleNote" to cycleNote,
             "workouts" to workouts,
             "dataSources" to sources.toList(),
+            "selectedHealthSource" to selectedPkg,
+            "availableHealthSources" to buildAvailableHealthSources(seenPackages),
             "summaryText" to "Google Health Connect:\n- " + parts.joinToString("\n- "),
             "message" to "",
         )
