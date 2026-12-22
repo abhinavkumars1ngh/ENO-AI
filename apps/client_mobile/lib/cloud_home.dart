@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'android_hub_sheets.dart';
+import 'eno_folder_menu.dart';
 import 'eno_theme.dart';
 import 'calendar_intent.dart';
 import 'cloud.dart';
@@ -1372,148 +1373,172 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
         ? (status.isNotEmpty ? status : local.statusMessage)
         : status;
 
+    Future<void> openPlanner() async {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => const PlannerPage()),
+        );
+        return;
+      }
+      try {
+        await const MethodChannel('local.eno/planner').invokeMethod<void>('open');
+      } on PlatformException {
+        if (mounted) {
+          setState(() => status = 'Reopen Eno to use Planner.');
+        }
+      }
+    }
+
+    Future<void> openWellbeing() async {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await showAndroidHealthSheet(context);
+        return;
+      }
+      try {
+        await const MethodChannel('local.eno/fitness').invokeMethod<void>('open');
+      } on PlatformException {
+        if (mounted) {
+          setState(() => status = 'Reopen Eno to view Fitness.');
+        }
+      }
+    }
+
+    void clearConversation() {
+      if (isLocal) {
+        unawaited(local.deleteCurrentConversation());
+        setState(() {
+          input.clear();
+          status = '';
+        });
+      } else {
+        if (isInPhone) {
+          unawaited(
+            inPhone.resetConversation(
+              systemPrompt: _inPhoneSystemPrompt(),
+            ),
+          );
+        }
+        setState(() {
+          recentFitness = null;
+          history.clear();
+          timings.clear();
+          input.clear();
+          status = '';
+        });
+      }
+    }
+
+    void openFolderMenu() {
+      unawaited(
+        showEnoFolderPopup(
+          context,
+          title: 'ENO Space',
+          items: [
+            EnoFolderItem(
+              label: 'Wellbeing',
+              icon: Icons.spa_rounded,
+              tint: const Color(0xFF4F9D7A),
+              enabled: !busy,
+              onTap: () => unawaited(openWellbeing()),
+            ),
+            EnoFolderItem(
+              label: 'Planner',
+              icon: Icons.event_rounded,
+              tint: const Color(0xFF4A8FE7),
+              enabled: !busy,
+              onTap: () => unawaited(openPlanner()),
+            ),
+            EnoFolderItem(
+              label: 'Camera',
+              icon: Icons.photo_camera_rounded,
+              tint: const Color(0xFFE5984E),
+              enabled: !busy,
+              onTap: () => _offerPhoto(input.text.trim()),
+            ),
+            EnoFolderItem(
+              label: 'Bear Home',
+              icon: Icons.pets_rounded,
+              tint: const Color(0xFFA6744F),
+              enabled: !busy,
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => EnoSpacePage(
+                    onStartVoice: () => _dictate(),
+                    onOpenCamera: () => _offerPhoto(input.text.trim()),
+                    onOpenPlanner: defaultTargetPlatform == TargetPlatform.android
+                        ? () => unawaited(openPlanner())
+                        : null,
+                  ),
+                ),
+              ),
+            ),
+            EnoFolderItem(
+              label: 'Companion',
+              icon: Icons.auto_awesome_rounded,
+              tint: const Color(0xFF9C89E8),
+              enabled: ready && !busy,
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const MascotSettingsPage()),
+              ),
+            ),
+            EnoFolderItem(
+              label: 'Themes',
+              icon: Icons.palette_rounded,
+              tint: const Color(0xFFE07A8C),
+              onTap: () => showEnoThemePickerSheet(context),
+            ),
+            EnoFolderItem(
+              label: 'Local Mac',
+              icon: Icons.desktop_mac_rounded,
+              tint: const Color(0xFF5D92A8),
+              enabled: ready && !busy,
+              onTap: _openLocalSettings,
+            ),
+            EnoFolderItem(
+              label: 'Settings',
+              icon: Icons.tune_rounded,
+              tint: const Color(0xFF3E7A65),
+              enabled: ready && !busy,
+              onTap: _settings,
+            ),
+            EnoFolderItem(
+              label: 'Clear Chat',
+              icon: Icons.delete_sweep_rounded,
+              tint: const Color(0xFFD96B52),
+              enabled: !busy,
+              onTap: clearConversation,
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ENO AI'),
+        title: const Text(
+          'eno.',
+          style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.5),
+        ),
         actions: [
           if (defaultTargetPlatform == TargetPlatform.iOS ||
               defaultTargetPlatform == TargetPlatform.android)
             IconButton(
-              tooltip: defaultTargetPlatform == TargetPlatform.android
-                  ? 'Your Day · Planner'
-                  : 'Planner',
-              icon: const Icon(Icons.event_outlined),
-              onPressed: busy
-                  ? null
-                  : () async {
-                      if (defaultTargetPlatform == TargetPlatform.android) {
-                        await Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => const PlannerPage(),
-                          ),
-                        );
-                        return;
-                      }
-                      try {
-                        await const MethodChannel(
-                          'local.eno/planner',
-                        ).invokeMethod<void>('open');
-                      } on PlatformException {
-                        if (mounted) {
-                          setState(() => status = 'Reopen Eno to use Planner.');
-                        }
-                      }
-                    },
+              tooltip: 'Wellbeing Space',
+              icon: const Icon(Icons.spa_outlined),
+              onPressed: busy ? null : () => unawaited(openWellbeing()),
             ),
-          if (defaultTargetPlatform == TargetPlatform.iOS ||
-              defaultTargetPlatform == TargetPlatform.android)
-            IconButton(
-              tooltip: defaultTargetPlatform == TargetPlatform.android
-                  ? 'Google Health Fitness'
-                  : 'Fitness',
-              icon: const Icon(Icons.directions_walk),
-              onPressed: busy
-                  ? null
-                  : () async {
-                      if (defaultTargetPlatform == TargetPlatform.android) {
-                        await showAndroidHealthSheet(context);
-                        return;
-                      }
-                      try {
-                        await const MethodChannel(
-                          'local.eno/fitness',
-                        ).invokeMethod<void>('open');
-                      } on PlatformException {
-                        if (mounted) {
-                          setState(
-                            () => status = 'Reopen Eno to view Fitness.',
-                          );
-                        }
-                      }
-                    },
-            ),
-          IconButton(
-            tooltip: 'Appearance & Theme',
-            icon: const Icon(Icons.palette_outlined),
-            onPressed: () => showEnoThemePickerSheet(context),
-          ),
-          IconButton(
-            tooltip: 'Camera preview',
-            icon: const Icon(Icons.photo_camera_outlined),
-            onPressed: busy ? null : () => _offerPhoto(input.text.trim()),
-          ),
-          IconButton(
-            tooltip: 'Clear conversation',
-            icon: const Icon(Icons.delete_outline),
-            onPressed: busy
-                ? null
-                : () {
-                    if (isLocal) {
-                      unawaited(local.deleteCurrentConversation());
-                      setState(() {
-                        input.clear();
-                        status = '';
-                      });
-                    } else {
-                      if (isInPhone) {
-                        unawaited(
-                          inPhone.resetConversation(
-                            systemPrompt: _inPhoneSystemPrompt(),
-                          ),
-                        );
-                      }
-                      setState(() {
-                        recentFitness = null;
-                        history.clear();
-                        timings.clear();
-                        input.clear();
-                        status = '';
-                      });
-                    }
-                  },
-          ),
-          IconButton(
-            tooltip: 'Local Mac host',
-            icon: const Icon(Icons.desktop_mac_outlined),
-            onPressed: ready && !busy ? _openLocalSettings : null,
-          ),
-          IconButton(
-            tooltip: "ENO's Space",
-            icon: const Icon(Icons.pets_outlined),
-            onPressed: busy
-                ? null
-                : () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => EnoSpacePage(
-                        onStartVoice: () => _dictate(),
-                        onOpenCamera: () => _offerPhoto(input.text.trim()),
-                        onOpenPlanner:
-                            defaultTargetPlatform == TargetPlatform.android
-                            ? () => Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => const PlannerPage(),
-                                ),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ),
-          ),
-          IconButton(
-            tooltip: 'Living Companion settings',
-            icon: const Icon(Icons.auto_awesome_outlined),
-            onPressed: ready && !busy
-                ? () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => const MascotSettingsPage(),
-                    ),
-                  )
-                : null,
-          ),
           IconButton(
             tooltip: 'Cloud settings',
-            icon: const Icon(Icons.tune),
+            icon: const Icon(Icons.tune_rounded),
             onPressed: ready && !busy ? _settings : null,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: IconButton.filledTonal(
+              tooltip: 'ENO Space folder',
+              icon: const Icon(Icons.grid_view_rounded, size: 20),
+              onPressed: openFolderMenu,
+            ),
           ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'eno_theme.dart';
@@ -784,6 +785,123 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     );
   }
 
+  Widget _ringLegendRow(
+    BuildContext context, {
+    required Color color,
+    required String label,
+    required String value,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.labelMedium?.copyWith(color: cs.onSurfaceVariant),
+          ),
+        ),
+        Text(
+          value,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _pastelBentoCard(
+    BuildContext context, {
+    required Color tint,
+    required IconData icon,
+    required String title,
+    required String value,
+    required String subtitle,
+    bool highlighted = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark
+        ? Color.alphaBlend(tint.withValues(alpha: 0.11), cs.surfaceContainer)
+        : Color.alphaBlend(tint.withValues(alpha: 0.09), cs.surfaceContainerLow);
+    final badgeBg = tint.withValues(alpha: isDark ? 0.22 : 0.16);
+    final iconColor = isDark
+        ? Color.lerp(tint, Colors.white, 0.32)!
+        : Color.lerp(tint, Colors.black, 0.18)!;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: highlighted
+              ? tint.withValues(alpha: 0.65)
+              : tint.withValues(alpha: isDark ? 0.22 : 0.18),
+          width: highlighted ? 1.2 : 0.8,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 15, color: iconColor),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+              fontSize: 11.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _metricPill(BuildContext context, String label, String value) {
     final cs = Theme.of(context).colorScheme;
     return Container(
@@ -1020,203 +1138,143 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
           ),
           const SizedBox(height: 12),
         ],
-        // Hero Activity Summary Card
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                cs.primaryContainer.withValues(alpha: 0.6),
-                cs.secondaryContainer.withValues(alpha: 0.45),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: cs.primary.withValues(alpha: 0.2)),
-          ),
-          child: Row(
+        // 01 · Concentric Wellness Rings Hero (inspired by calm botanical wellness)
+        _sectionLabel(context, '01', 'Daily rhythm'),
+        _surfaceCard(
+          context,
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          child: Column(
             children: [
-              SizedBox(
-                width: 72,
-                height: 72,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CircularProgressIndicator(
-                      value: progress,
-                      strokeWidth: 7,
-                      backgroundColor: cs.onSurface.withValues(alpha: 0.1),
-                      strokeCap: StrokeCap.round,
-                    ),
-                    Center(
-                      child: Icon(
-                        Icons.directions_walk,
-                        size: 26,
-                        color: cs.primary,
+              Row(
+                children: [
+                  SizedBox(
+                    width: 112,
+                    height: 112,
+                    child: CustomPaint(
+                      painter: _ConcentricRingsPainter(
+                        stepsProgress: progress,
+                        caloriesProgress: (activeCalories / 400.0).clamp(0.0, 1.0),
+                        sleepProgress: (sleepMinutes / 480.0).clamp(0.0, 1.0),
+                        stepsColor: const Color(0xFF5FA889),
+                        caloriesColor: const Color(0xFFE5984E),
+                        sleepColor: const Color(0xFF8B9FD9),
+                        trackColor: cs.onSurface.withValues(alpha: 0.08),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Steps today',
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      '$steps',
-                      style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 4,
-                      children: [
-                        Row(
+                      child: Center(
+                        child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              Icons.local_fire_department_outlined,
-                              size: 15,
-                              color: cs.primary,
-                            ),
-                            const SizedBox(width: 3),
                             Text(
-                              '$activeCalories kcal',
-                              style: Theme.of(context).textTheme.labelLarge
-                                  ?.copyWith(fontWeight: FontWeight.w700),
+                              '$steps',
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                            ),
+                            Text(
+                              'steps',
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    fontSize: 10,
+                                    color: cs.onSurfaceVariant,
+                                  ),
                             ),
                           ],
                         ),
-                        if (distanceKm > 0)
-                          Text(
-                            '$distanceKm km',
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-                        Text(
-                          '${_workouts.length} workout(s)',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _ringLegendRow(
+                          context,
+                          color: const Color(0xFF5FA889),
+                          label: 'Movement',
+                          value: '$steps / 10,000',
+                        ),
+                        const SizedBox(height: 10),
+                        _ringLegendRow(
+                          context,
+                          color: const Color(0xFFE5984E),
+                          label: 'Active energy',
+                          value: '$activeCalories kcal',
+                        ),
+                        const SizedBox(height: 10),
+                        _ringLegendRow(
+                          context,
+                          color: const Color(0xFF8B9FD9),
+                          label: 'Sleep',
+                          value: sleepMinutes > 0
+                              ? '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m'
+                              : 'No data',
                         ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        // Heart Rate + Sleep dual cards
+        const SizedBox(height: 16),
+        // 02 · Organic Pastel Bento Cards (Heart Rate + Sleep)
+        _sectionLabel(context, '02', 'Vitals & rest'),
         Row(
           children: [
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: isBleLiveHr
-                        ? cs.primary.withValues(alpha: 0.45)
-                        : cs.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.favorite,
-                          size: 16,
-                          color: Colors.redAccent.shade200,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          isBleLiveHr ? 'Live HR' : 'Heart rate',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      heartRateBpm != null ? '$heartRateBpm bpm' : 'No data',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      heartRateAt ?? 'Connect band or sync',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
+              child: _pastelBentoCard(
+                context,
+                tint: const Color(0xFFE07A6A),
+                icon: Icons.favorite_rounded,
+                title: isBleLiveHr ? 'Live HR' : 'Heart rate',
+                value: heartRateBpm != null ? '$heartRateBpm bpm' : 'No data',
+                subtitle: heartRateAt ?? 'Connect band or sync',
+                highlighted: isBleLiveHr,
               ),
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: cs.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.bedtime_outlined,
-                          size: 16,
-                          color: cs.tertiary,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Sleep',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      sleepMinutes > 0
-                          ? '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m'
-                          : 'No data',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      sleepDetail ?? 'Last night',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
+              child: _pastelBentoCard(
+                context,
+                tint: const Color(0xFF6B9E78),
+                icon: Icons.bedtime_rounded,
+                title: 'Sleep',
+                value: sleepMinutes > 0
+                    ? '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m'
+                    : 'No data',
+                subtitle: sleepDetail ?? 'Last night',
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _pastelBentoCard(
+                context,
+                tint: const Color(0xFFE5984E),
+                icon: Icons.local_fire_department_rounded,
+                title: 'Active burn',
+                value: '$activeCalories kcal',
+                subtitle: '${_workouts.length} workout(s) today',
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _pastelBentoCard(
+                context,
+                tint: const Color(0xFF5D92A8),
+                icon: Icons.route_rounded,
+                title: 'Distance',
+                value: distanceKm > 0 ? '$distanceKm km' : '0.0 km',
+                subtitle: '${(progress * 100).round()}% of daily goal',
               ),
             ),
           ],
@@ -2104,7 +2162,9 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
         24 + MediaQuery.of(context).viewInsets.bottom,
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 650),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.84,
+        ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2206,4 +2266,64 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
       ),
     );
   }
+}
+
+class _ConcentricRingsPainter extends CustomPainter {
+  const _ConcentricRingsPainter({
+    required this.stepsProgress,
+    required this.caloriesProgress,
+    required this.sleepProgress,
+    required this.stepsColor,
+    required this.caloriesColor,
+    required this.sleepColor,
+    required this.trackColor,
+  });
+
+  final double stepsProgress;
+  final double caloriesProgress;
+  final double sleepProgress;
+  final Color stepsColor;
+  final Color caloriesColor;
+  final Color sleepColor;
+  final Color trackColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    const stroke = 7.5;
+    const gap = 3.5;
+    final rings = [
+      (size.width / 2 - stroke / 2, stepsProgress, stepsColor),
+      (size.width / 2 - stroke * 1.5 - gap, caloriesProgress, caloriesColor),
+      (size.width / 2 - stroke * 2.5 - gap * 2, sleepProgress, sleepColor),
+    ];
+
+    for (final (radius, pct, color) in rings) {
+      if (radius <= 0) continue;
+      final rect = Rect.fromCircle(center: center, radius: radius);
+      final trackPaint = Paint()
+        ..color = trackColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round;
+      canvas.drawCircle(center, radius, trackPaint);
+
+      final sweep = (pct.clamp(0.0, 1.0)) * 2 * math.pi;
+      if (sweep > 0.01) {
+        final fgPaint = Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..strokeCap = StrokeCap.round;
+        canvas.drawArc(rect, -math.pi / 2, sweep, false, fgPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ConcentricRingsPainter old) =>
+      old.stepsProgress != stepsProgress ||
+      old.caloriesProgress != caloriesProgress ||
+      old.sleepProgress != sleepProgress ||
+      old.trackColor != trackColor;
 }

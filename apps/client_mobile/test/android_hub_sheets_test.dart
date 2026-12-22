@@ -57,7 +57,7 @@ void main() {
 
     expect(find.text('Google Health Fitness'), findsOneWidget);
     expect(find.text('6420'), findsOneWidget);
-    expect(find.text('310 kcal'), findsOneWidget);
+    expect(find.text('310 kcal'), findsWidgets);
     expect(find.text('Morning Run'), findsOneWidget);
 
     // Switch to History tab and verify 7/30/90-day range selector

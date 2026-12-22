@@ -71,7 +71,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Planner'));
+      await tester.tap(find.byTooltip('ENO Space folder'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Planner'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Chat'));
       await tester.enterText(
         find.byType(TextField),
@@ -100,7 +103,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: CloudHome()));
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
-      await tester.tap(find.byTooltip('Fitness'));
+      await tester.tap(find.byTooltip('Wellbeing Space'));
       expect(calls, ['open']);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
