@@ -112,6 +112,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var calories: Int? = null
     @Volatile private var sleepMinutesToday: Int = 0
     @Volatile private var sleepDetailToday: String? = null
+    @Volatile private var activeDayKey: String = LocalDate.now().toString()
     @Volatile private var manufacturer: String? = null
     @Volatile private var modelNumber: String? = null
     @Volatile private var protocolNote: String = ""
@@ -1255,8 +1256,30 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         } catch (_: Throwable) {}
     }
 
+    private fun ensureCurrentDayRolledOver() {
+        val nowKey = LocalDate.now().toString()
+        if (activeDayKey != nowKey) {
+            Log.d(TAG, "Midnight rollover detected: $activeDayKey -> $nowKey; resetting Today counters")
+            activeDayKey = nowKey
+            steps = 0
+            distanceMeters = 0
+            calories = 0
+            sleepMinutesToday = 0
+            sleepDetailToday = null
+            heartRateMin = null
+            heartRateMax = null
+            heartRateAvg = null
+            hrSamplesToday.clear()
+            loadTodayFromStoredHistory()
+        }
+    }
+
     private fun loadTodayFromStoredHistory() {
         val todayKey = LocalDate.now().toString()
+        activeDayKey = todayKey
+        // Reset Today's sleep & HR summary first so yesterday's values never leak past midnight
+        sleepMinutesToday = 0
+        sleepDetailToday = null
         val root = runCatching {
             JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
         }.getOrNull() ?: return
@@ -1353,6 +1376,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     }
 
     fun getSnapshot(): Map<String, Any?> {
+        ensureCurrentDayRolledOver()
         val freshHr = heartRateBpm != null && (System.currentTimeMillis() - heartRateTsMs) < 10 * 60_000L
         return mapOf(
             "hasPermission" to hasPermissions(),
