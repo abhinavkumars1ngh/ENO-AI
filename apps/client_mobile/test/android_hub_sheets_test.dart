@@ -59,5 +59,12 @@ void main() {
     expect(find.text('6420'), findsOneWidget);
     expect(find.text('310 kcal'), findsOneWidget);
     expect(find.text('Morning Run'), findsOneWidget);
+
+    // Switch to Connections tab and verify BLE Band + Xiaomi Cloud + Health Connect cards
+    await tester.tap(find.text('Connections').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Direct Bluetooth Band (BLE)'), findsOneWidget);
+    expect(find.text('Xiaomi Cloud (Mi Fitness)'), findsOneWidget);
+    expect(find.text('Google Health Connect'), findsOneWidget);
   });
 }

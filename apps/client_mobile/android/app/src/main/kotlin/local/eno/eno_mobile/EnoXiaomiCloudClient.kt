@@ -1,0 +1,490 @@
+package local.eno.eno_mobile
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Native Kotlin Xiaomi Cloud (Mi Fitness) client for Android.
+ *
+ * Authenticates against account.xiaomi.com (sid = miothealth) and fetches daily fitness
+ * summaries (steps, active calories, distance, sleep, heart rate) from Xiaomi's regional
+ * health cloud endpoints. Handles 2FA / verification challenges transparently without
+ * bypassing security checks.
+ */
+class EnoXiaomiCloudClient private constructor(appContext: Context) {
+
+    companion object {
+        private const val TAG = "ENO_XIAOMI"
+        private const val PREFS = "eno_xiaomi_cloud"
+        private const val USER_AGENT =
+            "Android-14-10.0.1-Xiaomi-MiFitness-ENO/1.0"
+
+        @Volatile
+        private var instance: EnoXiaomiCloudClient? = null
+
+        fun getInstance(context: Context): EnoXiaomiCloudClient {
+            return instance ?: synchronized(this) {
+                instance ?: EnoXiaomiCloudClient(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
+    private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isConnected(): Boolean =
+        !prefs.getString("service_token", null).isNullOrBlank() &&
+            !prefs.getString("user_id", null).isNullOrBlank()
+
+    fun getStatus(): Map<String, Any?> {
+        val connected = isConnected()
+        val lastSyncMs = prefs.getLong("last_sync_ms", 0L)
+        val lastSyncAt = if (lastSyncMs > 0L) {
+            SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(lastSyncMs))
+        } else null
+
+        val steps = prefs.getInt("steps", 0)
+        val activeCalories = prefs.getInt("active_calories", 0)
+        val distanceKm = prefs.getFloat("distance_km", 0f).toDouble()
+        val sleepMinutes = prefs.getInt("sleep_minutes", 0)
+        val heartRateBpm = prefs.getInt("heart_rate_bpm", -1).takeIf { it > 0 }
+        val heartRateMin = prefs.getInt("heart_rate_min", -1).takeIf { it > 0 }
+        val heartRateMax = prefs.getInt("heart_rate_max", -1).takeIf { it > 0 }
+        val heartRateAvg = prefs.getInt("heart_rate_avg", -1).takeIf { it > 0 }
+
+        return mapOf(
+            "connected" to connected,
+            "userId" to (prefs.getString("user_id", "") ?: ""),
+            "accountLabel" to (prefs.getString("account_label", "") ?: ""),
+            "region" to (prefs.getString("region", "sg") ?: "sg"),
+            "lastSyncMs" to lastSyncMs,
+            "lastSyncAt" to lastSyncAt,
+            "lastError" to (prefs.getString("last_error", "") ?: ""),
+            "steps" to steps,
+            "activeCalories" to activeCalories,
+            "distanceKm" to distanceKm,
+            "sleepMinutes" to sleepMinutes,
+            "heartRateBpm" to heartRateBpm,
+            "heartRateMin" to heartRateMin,
+            "heartRateMax" to heartRateMax,
+            "heartRateAvg" to heartRateAvg,
+        )
+    }
+
+    fun login(username: String, password: String, region: String): Map<String, Any?> {
+        val cleanUser = username.trim()
+        val cleanPass = password
+        val cleanRegion = normalizeRegion(region)
+        if (cleanUser.isEmpty() || cleanPass.isEmpty()) {
+            return mapOf("ok" to false, "message" to "Enter your Xiaomi account email/phone/ID and password.")
+        }
+
+        return try {
+            // Step 1: Fetch _sign, qs, callback from Xiaomi login endpoint
+            val step1 = httpGet(
+                "https://account.xiaomi.com/pass/serviceLogin?sid=miothealth&_json=true",
+                emptyMap()
+            )
+            val json1 = parseXiaomiJson(step1.body)
+            val sign = json1.optString("_sign", "")
+            val qs = json1.optString("qs", "%3Fsid%3Dmiothealth%26_json%3Dtrue")
+            val callback = json1.optString("callback", "https://hlth.io.mi.com/sts")
+
+            // Step 2: Submit credentials with uppercase MD5 password hash
+            val hash = md5Upper(cleanPass)
+            val form = mapOf(
+                "user" to cleanUser,
+                "hash" to hash,
+                "sid" to "miothealth",
+                "qs" to qs,
+                "callback" to callback,
+                "_sign" to sign,
+                "_json" to "true",
+            )
+            val step2 = httpPostForm(
+                "https://account.xiaomi.com/pass/serviceLoginAuth2",
+                form,
+                step1.cookies,
+            )
+            val json2 = parseXiaomiJson(step2.body)
+            val code = json2.optInt("code", -1)
+            val notificationUrl = json2.optString("notificationUrl", "")
+            val captchaUrl = json2.optString("captchaUrl", "")
+
+            if (notificationUrl.isNotBlank()) {
+                return mapOf(
+                    "ok" to false,
+                    "needsVerification" to true,
+                    "verificationUrl" to notificationUrl,
+                    "message" to "Xiaomi requires 2-step verification. Open the verification link in your browser, approve this login, then tap Sign In again.",
+                )
+            }
+            if (captchaUrl.isNotBlank()) {
+                return mapOf(
+                    "ok" to false,
+                    "needsCaptcha" to true,
+                    "message" to "Xiaomi requested a captcha challenge for this login. You can complete login via token or retry later.",
+                )
+            }
+            if (code != 0) {
+                val desc = json2.optString("desc", "Invalid Xiaomi credentials or login rejected (code $code).")
+                return mapOf("ok" to false, "message" to desc)
+            }
+
+            val userId = json2.optString("userId", "")
+            val ssecurity = json2.optString("ssecurity", "")
+            val location = json2.optString("location", "")
+            if (userId.isBlank() || ssecurity.isBlank() || location.isBlank()) {
+                return mapOf("ok" to false, "message" to "Xiaomi login response was incomplete. Check your region and try again.")
+            }
+
+            // Step 3: Follow STS redirect to obtain serviceToken cookie
+            val step3 = httpGet(location, step2.cookies)
+            val serviceToken = step3.cookies["serviceToken"]
+                ?: step2.cookies["serviceToken"]
+                ?: ""
+
+            if (serviceToken.isBlank()) {
+                return mapOf("ok" to false, "message" to "Signed in to Xiaomi, but could not obtain a health service token.")
+            }
+
+            prefs.edit()
+                .putString("user_id", userId)
+                .putString("account_label", cleanUser)
+                .putString("ssecurity", ssecurity)
+                .putString("service_token", serviceToken)
+                .putString("region", cleanRegion)
+                .putString("last_error", "")
+                .apply()
+
+            val syncResult = syncToday()
+            mapOf(
+                "ok" to true,
+                "userId" to userId,
+                "region" to cleanRegion,
+                "sync" to syncResult,
+                "message" to (syncResult["message"] as? String ?: "Connected to Xiaomi Cloud."),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Xiaomi login failed: ${t.message}")
+            mapOf(
+                "ok" to false,
+                "message" to "Xiaomi Cloud sign-in error: ${t.message ?: t.javaClass.simpleName}",
+            )
+        }
+    }
+
+    fun connectWithToken(
+        userId: String,
+        serviceToken: String,
+        ssecurity: String,
+        region: String,
+    ): Map<String, Any?> {
+        val uid = userId.trim()
+        val tok = serviceToken.trim()
+        val sec = ssecurity.trim()
+        val reg = normalizeRegion(region)
+        if (uid.isEmpty() || tok.isEmpty() || sec.isEmpty()) {
+            return mapOf("ok" to false, "message" to "User ID, Service Token, and Security Key are required.")
+        }
+        prefs.edit()
+            .putString("user_id", uid)
+            .putString("account_label", "Mi ID $uid")
+            .putString("service_token", tok)
+            .putString("ssecurity", sec)
+            .putString("region", reg)
+            .putString("last_error", "")
+            .apply()
+        return syncToday()
+    }
+
+    fun syncToday(): Map<String, Any?> {
+        val userId = prefs.getString("user_id", null)
+        val serviceToken = prefs.getString("service_token", null)
+        val ssecurity = prefs.getString("ssecurity", null)
+        val region = prefs.getString("region", "sg") ?: "sg"
+
+        if (userId.isNullOrBlank() || serviceToken.isNullOrBlank() || ssecurity.isNullOrBlank()) {
+            return mapOf("ok" to false, "message" to "Not signed in to Xiaomi Cloud.")
+        }
+
+        val zone = ZoneId.systemDefault()
+        val startOfDaySec = LocalDate.now(zone).atStartOfDay(zone).toEpochSecond()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val sleepStartSec = startOfDaySec - 12L * 3600L
+
+        val baseHost = regionHost(region)
+        var steps = prefs.getInt("steps", 0)
+        var activeCalories = prefs.getInt("active_calories", 0)
+        var distanceMeters = (prefs.getFloat("distance_km", 0f) * 1000f).toInt()
+        var sleepMinutes = prefs.getInt("sleep_minutes", 0)
+        var latestHr: Int? = null
+        var minHr: Int? = null
+        var maxHr: Int? = null
+        var avgHr: Int? = null
+
+        var syncedAny = false
+        var lastError = ""
+
+        // Query daily steps/calories/distance, heart rate, and sleep
+        val queries = listOf(
+            Triple("steps", startOfDaySec, nowSec),
+            Triple("heart_rate", startOfDaySec, nowSec),
+            Triple("sleep", sleepStartSec, nowSec),
+        )
+
+        for ((key, startSec, endSec) in queries) {
+            try {
+                val payload = JSONObject().apply {
+                    put("start_time", startSec)
+                    put("end_time", endSec)
+                    put("key", key)
+                }.toString()
+
+                val resp = signedHealthPost(
+                    host = baseHost,
+                    path = "/app/v1/data/get_fitness_data_by_time",
+                    dataJson = payload,
+                    userId = userId,
+                    serviceToken = serviceToken,
+                    ssecurity = ssecurity,
+                )
+                val root = JSONObject(resp)
+                val code = root.optInt("code", -1)
+                if (code != 0) {
+                    val msg = root.optString("message", "code $code")
+                    if (lastError.isEmpty()) lastError = "Xiaomi Cloud ($key): $msg"
+                    continue
+                }
+                val resultObj = root.optJSONObject("result") ?: continue
+                val list = resultObj.optJSONArray("data_list") ?: JSONArray()
+                syncedAny = true
+
+                when (key) {
+                    "steps" -> {
+                        var sumSteps = 0
+                        var sumCal = 0
+                        var sumDist = 0
+                        for (i in 0 until list.length()) {
+                            val item = list.optJSONObject(i) ?: continue
+                            val valStr = item.optString("value", "")
+                            val v = runCatching { JSONObject(valStr) }.getOrNull() ?: item
+                            sumSteps += v.optInt("steps", 0)
+                            sumCal += v.optInt("calories", 0)
+                            sumDist += v.optInt("distance", 0)
+                        }
+                        if (list.length() > 0) {
+                            steps = sumSteps
+                            activeCalories = sumCal
+                            distanceMeters = sumDist
+                        }
+                    }
+                    "heart_rate" -> {
+                        val readings = mutableListOf<Int>()
+                        for (i in 0 until list.length()) {
+                            val item = list.optJSONObject(i) ?: continue
+                            val valStr = item.optString("value", "")
+                            val v = runCatching { JSONObject(valStr) }.getOrNull() ?: item
+                            val bpm = v.optInt("bpm", 0)
+                            if (bpm in 25..240) readings.add(bpm)
+                        }
+                        if (readings.isNotEmpty()) {
+                            latestHr = readings.last()
+                            minHr = readings.min()
+                            maxHr = readings.max()
+                            avgHr = readings.average().toInt()
+                        }
+                    }
+                    "sleep" -> {
+                        var totalSleepMin = 0
+                        for (i in 0 until list.length()) {
+                            val item = list.optJSONObject(i) ?: continue
+                            val valStr = item.optString("value", "")
+                            val v = runCatching { JSONObject(valStr) }.getOrNull() ?: item
+                            totalSleepMin += v.optInt("duration", v.optInt("total_duration", 0))
+                        }
+                        if (totalSleepMin > 0) {
+                            sleepMinutes = totalSleepMin
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Xiaomi sync ($key) failed: ${t.message}")
+                if (lastError.isEmpty()) lastError = t.message ?: t.javaClass.simpleName
+            }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        prefs.edit().apply {
+            if (syncedAny) {
+                putLong("last_sync_ms", nowMs)
+                putInt("steps", steps)
+                putInt("active_calories", activeCalories)
+                putFloat("distance_km", ((distanceMeters / 10.0).toInt() / 100.0).toFloat())
+                putInt("sleep_minutes", sleepMinutes)
+                if (latestHr != null) putInt("heart_rate_bpm", latestHr)
+                if (minHr != null) putInt("heart_rate_min", minHr)
+                if (maxHr != null) putInt("heart_rate_max", maxHr)
+                if (avgHr != null) putInt("heart_rate_avg", avgHr)
+                putString("last_error", "")
+            } else {
+                putString("last_error", lastError)
+            }
+            apply()
+        }
+
+        return mapOf(
+            "ok" to syncedAny,
+            "message" to if (syncedAny) "Synced from Xiaomi Cloud ($region)." else (lastError.ifBlank { "Could not fetch Xiaomi Cloud fitness data." }),
+            "status" to getStatus(),
+        )
+    }
+
+    fun disconnect() {
+        prefs.edit().clear().apply()
+    }
+
+    private fun normalizeRegion(r: String): String {
+        return when (r.trim().lowercase(Locale.ROOT)) {
+            "in", "sg", "i2" -> "sg"
+            "us" -> "us"
+            "de", "eu" -> "de"
+            "ru" -> "ru"
+            "cn" -> "cn"
+            else -> "sg"
+        }
+    }
+
+    private fun regionHost(region: String): String {
+        return when (normalizeRegion(region)) {
+            "cn" -> "https://hlth.io.mi.com"
+            "us" -> "https://us.hlth.io.mi.com"
+            "de" -> "https://de.hlth.io.mi.com"
+            "ru" -> "https://ru.hlth.io.mi.com"
+            else -> "https://sg.hlth.io.mi.com"
+        }
+    }
+
+    private fun signedHealthPost(
+        host: String,
+        path: String,
+        dataJson: String,
+        userId: String,
+        serviceToken: String,
+        ssecurity: String,
+    ): String {
+        val nonceBytes = ByteArray(12)
+        java.security.SecureRandom().nextBytes(nonceBytes)
+        val nonce = Base64.encodeToString(nonceBytes, Base64.NO_WRAP)
+        val signedNonce = generateSignedNonce(ssecurity, nonce)
+        val signature = generateSignature(path, signedNonce, nonce, dataJson)
+
+        val cookies = mapOf(
+            "userId" to userId,
+            "serviceToken" to serviceToken,
+            "PassportDeviceId" to "eno_android_client",
+        )
+        val form = mapOf(
+            "_nonce" to nonce,
+            "data" to dataJson,
+            "signature" to signature,
+        )
+        val resp = httpPostForm("$host$path", form, cookies)
+        return resp.body
+    }
+
+    private fun generateSignedNonce(ssecurity: String, nonce: String): String {
+        val sha = MessageDigest.getInstance("SHA-256")
+        sha.update(Base64.decode(ssecurity, Base64.DEFAULT))
+        sha.update(Base64.decode(nonce, Base64.DEFAULT))
+        return Base64.encodeToString(sha.digest(), Base64.NO_WRAP)
+    }
+
+    private fun generateSignature(path: String, signedNonce: String, nonce: String, data: String): String {
+        val signStr = "$path&$signedNonce&$nonce&data=$data"
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(Base64.decode(signedNonce, Base64.DEFAULT), "HmacSHA256"))
+        return Base64.encodeToString(mac.doFinal(signStr.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+
+    private fun md5Upper(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02X".format(it) }
+    }
+
+    private fun parseXiaomiJson(raw: String): JSONObject {
+        val cleaned = raw.trim().removePrefix("&&&START&&&").trim()
+        return JSONObject(cleaned)
+    }
+
+    private data class HttpResp(val code: Int, val body: String, val cookies: Map<String, String>)
+
+    private fun httpGet(urlStr: String, cookies: Map<String, String>): HttpResp {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            if (cookies.isNotEmpty()) {
+                setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            }
+        }
+        return readResp(conn, cookies)
+    }
+
+    private fun httpPostForm(
+        urlStr: String,
+        form: Map<String, String>,
+        cookies: Map<String, String>,
+    ): HttpResp {
+        val encoded = form.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            if (cookies.isNotEmpty()) {
+                setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            }
+        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(encoded) }
+        return readResp(conn, cookies)
+    }
+
+    private fun readResp(conn: HttpURLConnection, existingCookies: Map<String, String>): HttpResp {
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        val body = stream?.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+        val merged = existingCookies.toMutableMap()
+        conn.headerFields["Set-Cookie"]?.forEach { header ->
+            val first = header.substringBefore(";").trim()
+            val eq = first.indexOf('=')
+            if (eq > 0) {
+                merged[first.substring(0, eq).trim()] = first.substring(eq + 1).trim()
+            }
+        }
+        conn.disconnect()
+        return HttpResp(code, body, merged)
+    }
+}

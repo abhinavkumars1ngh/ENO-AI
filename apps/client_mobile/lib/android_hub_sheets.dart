@@ -306,6 +306,27 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   Map<String, dynamic> _data = const {};
   String _message = '';
   List<Map<String, dynamic>> _workouts = const [];
+  int _tabIndex = 0; // 0 = Overview, 1 = Connections
+
+  // Direct BLE state
+  bool _bleScanning = false;
+  bool _bleBusy = false;
+  String _bleMessage = '';
+  List<Map<String, dynamic>> _bleDevices = const [];
+  final TextEditingController _bleAuthKeyCtrl = TextEditingController();
+  bool _showBleKeyField = false;
+
+  // Xiaomi Cloud state
+  bool _xiaomiBusy = false;
+  String _xiaomiRegion = 'sg';
+  String _xiaomiMessage = '';
+  String _xiaomiVerifyUrl = '';
+  bool _xiaomiTokenMode = false;
+  final TextEditingController _xiaomiUserCtrl = TextEditingController();
+  final TextEditingController _xiaomiPassCtrl = TextEditingController();
+  final TextEditingController _xiaomiUidCtrl = TextEditingController();
+  final TextEditingController _xiaomiTokenCtrl = TextEditingController();
+  final TextEditingController _xiaomiSecCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -313,9 +334,40 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     unawaited(_load());
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _bleAuthKeyCtrl.dispose();
+    _xiaomiUserCtrl.dispose();
+    _xiaomiPassCtrl.dispose();
+    _xiaomiUidCtrl.dispose();
+    _xiaomiTokenCtrl.dispose();
+    _xiaomiSecCtrl.dispose();
+    super.dispose();
+  }
+
+  Map<String, dynamic> get _bleData {
+    final raw = _data['ble'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : const {};
+  }
+
+  Map<String, dynamic> get _xiaomiData {
+    final raw = _data['xiaomi'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : const {};
+  }
+
+  Future<void> _load({bool triggerExternalSync = false}) async {
     setState(() => _loading = true);
     try {
+      if (triggerExternalSync && widget.loaderOverride == null) {
+        if (_bleData['connected'] == true) {
+          unawaited(_androidToolsChannel.invokeMethod<bool>('bleRefresh').catchError((_) => false));
+        }
+        if (_xiaomiData['connected'] == true) {
+          await _androidToolsChannel
+              .invokeMapMethod<String, dynamic>('xiaomiSync')
+              .catchError((_) => null);
+        }
+      }
       final raw = widget.loaderOverride != null
           ? await widget.loaderOverride!()
           : await _androidToolsChannel.invokeMapMethod<String, dynamic>(
@@ -333,13 +385,15 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        final xReg = (_xiaomiData['region'] as String?) ?? '';
+        if (xReg.isNotEmpty) _xiaomiRegion = xReg;
         _loading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _message = 'Unable to read Google Health Connect right now.';
+        _message = 'Unable to read fitness sources right now.';
       });
     }
   }
@@ -361,13 +415,200 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     });
   }
 
+  Future<void> _selectSource(String packageName) async {
+    try {
+      await _androidToolsChannel.invokeMethod<bool>('setHealthSource', {
+        'packageName': packageName,
+      });
+    } catch (_) {}
+    await _load();
+  }
+
+  Future<void> _scanBle() async {
+    setState(() {
+      _bleScanning = true;
+      _bleMessage = 'Scanning paired and nearby Bluetooth fitness devices...';
+    });
+    try {
+      final hasPerm = (_bleData['hasPermission'] == true);
+      if (!hasPerm) {
+        final granted = await _androidToolsChannel.invokeMethod<bool>(
+          'bleRequestPermissions',
+        );
+        if (granted != true) {
+          if (!mounted) return;
+          setState(() {
+            _bleScanning = false;
+            _bleMessage = 'Allow Nearby Devices (Bluetooth) permission to scan for your band.';
+          });
+          return;
+        }
+      }
+      final res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+        'bleScanDevices',
+        {'durationMs': 4500},
+      );
+      if (!mounted) return;
+      final devs = ((res?['devices'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      setState(() {
+        _bleScanning = false;
+        _bleDevices = devs;
+        _bleMessage = (res?['message'] as String?)?.isNotEmpty == true
+            ? '${res!['message']}'
+            : 'Found ${devs.length} Bluetooth device(s). Tap your band to connect.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _bleScanning = false;
+        _bleMessage = 'Bluetooth scan failed. Check that Bluetooth is enabled.';
+      });
+    }
+  }
+
+  Future<void> _connectBleDevice(String address, String name) async {
+    setState(() {
+      _bleBusy = true;
+      _bleMessage = 'Connecting to $name...';
+    });
+    try {
+      final res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+        'bleConnect',
+        {
+          'address': address,
+          'name': name,
+          'authKey': _bleAuthKeyCtrl.text.trim(),
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 1600));
+      if (!mounted) return;
+      setState(() {
+        _bleBusy = false;
+        _bleMessage = (res?['message'] as String?) ?? 'Connection requested.';
+      });
+      await _load();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _bleBusy = false;
+        _bleMessage = 'Could not connect to $name.';
+      });
+    }
+  }
+
+  Future<void> _disconnectBle({bool forget = false}) async {
+    setState(() => _bleBusy = true);
+    try {
+      await _androidToolsChannel.invokeMethod<bool>('bleDisconnect', {
+        'forget': forget,
+      });
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _bleBusy = false;
+      _bleMessage = forget ? 'Bluetooth band forgotten.' : 'Bluetooth band disconnected.';
+    });
+    await _load();
+  }
+
+  Future<void> _loginXiaomi() async {
+    setState(() {
+      _xiaomiBusy = true;
+      _xiaomiMessage = 'Signing in to Xiaomi Cloud...';
+      _xiaomiVerifyUrl = '';
+    });
+    try {
+      final Map<String, dynamic>? res;
+      if (_xiaomiTokenMode) {
+        res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+          'xiaomiConnectToken',
+          {
+            'userId': _xiaomiUidCtrl.text.trim(),
+            'serviceToken': _xiaomiTokenCtrl.text.trim(),
+            'ssecurity': _xiaomiSecCtrl.text.trim(),
+            'region': _xiaomiRegion,
+          },
+        );
+      } else {
+        res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+          'xiaomiLogin',
+          {
+            'username': _xiaomiUserCtrl.text.trim(),
+            'password': _xiaomiPassCtrl.text,
+            'region': _xiaomiRegion,
+          },
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = (res?['message'] as String?) ?? '';
+        _xiaomiVerifyUrl = (res?['verificationUrl'] as String?) ?? '';
+        if (res?['ok'] == true) {
+          _xiaomiPassCtrl.clear();
+        }
+      });
+      if (res?['ok'] == true) {
+        await _load();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = 'Could not reach Xiaomi Cloud right now.';
+      });
+    }
+  }
+
+  Future<void> _syncXiaomi() async {
+    setState(() {
+      _xiaomiBusy = true;
+      _xiaomiMessage = 'Syncing today from Xiaomi Cloud...';
+    });
+    try {
+      final res = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+        'xiaomiSync',
+      );
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = (res?['message'] as String?) ?? 'Sync finished.';
+      });
+      await _load();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _xiaomiBusy = false;
+        _xiaomiMessage = 'Xiaomi Cloud sync failed.';
+      });
+    }
+  }
+
+  Future<void> _disconnectXiaomi() async {
+    setState(() => _xiaomiBusy = true);
+    try {
+      await _androidToolsChannel.invokeMethod<bool>('xiaomiDisconnect');
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _xiaomiBusy = false;
+      _xiaomiMessage = 'Disconnected from Xiaomi Cloud.';
+      _xiaomiVerifyUrl = '';
+    });
+    await _load();
+  }
+
   Widget _metricPill(BuildContext context, String label, String value) {
     final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -391,17 +632,51 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
     );
   }
 
-  Future<void> _selectSource(String packageName) async {
-    try {
-      await _androidToolsChannel.invokeMethod<bool>('setHealthSource', {
-        'packageName': packageName,
-      });
-    } catch (_) {}
-    await _load();
+  Widget _statusBadge(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required bool active,
+    VoidCallback? onTap,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = active
+        ? cs.primaryContainer.withValues(alpha: 0.75)
+        : cs.surfaceContainerHighest.withValues(alpha: 0.45);
+    final fg = active ? cs.onPrimaryContainer : cs.onSurfaceVariant;
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: active
+                ? cs.primary.withValues(alpha: 0.4)
+                : cs.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildOverviewTab(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final steps = (_data['steps'] as int?) ?? 0;
     final activeCalories =
@@ -450,18 +725,62 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
 
     final stepGoal = 10000;
     final progress = (steps / stepGoal).clamp(0.0, 1.0);
+    final isBleLiveHr = (heartRateAt ?? '').startsWith('BLE Live');
+
+    if (!_sdkAvailable && !_granted) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _message.isNotEmpty
+                ? _message
+                : 'Install Google Health Connect or connect a Bluetooth band / Xiaomi Cloud in the Connections tab.',
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () => setState(() => _tabIndex = 1),
+            icon: const Icon(Icons.hub_outlined),
+            label: const Text('Open Connections'),
+          ),
+        ],
+      );
+    }
+
+    if (!_granted) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _message.isNotEmpty
+                ? _message
+                : 'Connect Google Health Connect, a Bluetooth fitness band, or Xiaomi Cloud so ENO can show your live fitness metrics.',
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: _connectHealth,
+                icon: const Icon(Icons.favorite_outline),
+                label: const Text('Connect Google Health'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => setState(() => _tabIndex = 1),
+                icon: const Icon(Icons.bluetooth),
+                label: const Text('BLE Band & Xiaomi Cloud'),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
 
     final vitalChips = <Widget>[
-      if (heartRateBpm != null)
-        _metricPill(
-          context,
-          heartRateAt != null ? 'Heart rate · $heartRateAt' : 'Heart rate',
-          '$heartRateBpm bpm',
-        ),
       if (heartRateMin != null && heartRateMax != null)
         _metricPill(
           context,
-          'HR today (continuous)',
+          'HR range today',
           '$heartRateMin–$heartRateMax bpm${heartRateAvg != null ? ' · avg $heartRateAvg' : ''}',
         ),
       if (restingHrBpm != null) _metricPill(context, 'Resting HR', '$restingHrBpm bpm'),
@@ -480,12 +799,6 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
         _metricPill(context, 'Total kcal (incl. BMR)', '$totalCalories kcal'),
       if (distanceKm > 0) _metricPill(context, 'Distance', '$distanceKm km'),
       if (floors > 0) _metricPill(context, 'Floors', '$floors'),
-      if (sleepMinutes > 0)
-        _metricPill(
-          context,
-          'Sleep (last night)',
-          '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m${sleepDetail != null ? ' · $sleepDetail' : ''}',
-        ),
       if (waterMl > 0) _metricPill(context, 'Water', '$waterMl mL'),
       if (intakeKcal > 0)
         _metricPill(
@@ -498,10 +811,795 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
       if (bodyFatPct != null) _metricPill(context, 'Body fat', '$bodyFatPct%'),
     ];
 
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (availableSources.length > 1) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final src in availableSources)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(src.label),
+                      selected: selectedSource == src.packageName,
+                      onSelected: (_) => _selectSource(src.packageName),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        // Hero Activity Summary Card
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                cs.primaryContainer.withValues(alpha: 0.6),
+                cs.secondaryContainer.withValues(alpha: 0.45),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: cs.primary.withValues(alpha: 0.2)),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 72,
+                height: 72,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CircularProgressIndicator(
+                      value: progress,
+                      strokeWidth: 7,
+                      backgroundColor: cs.onSurface.withValues(alpha: 0.1),
+                      strokeCap: StrokeCap.round,
+                    ),
+                    Center(
+                      child: Icon(
+                        Icons.directions_walk,
+                        size: 26,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Steps today',
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      '$steps',
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.local_fire_department_outlined,
+                              size: 15,
+                              color: cs.primary,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              '$activeCalories kcal',
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                        if (distanceKm > 0)
+                          Text(
+                            '$distanceKm km',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        Text(
+                          '${_workouts.length} workout(s)',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        // Heart Rate + Sleep dual cards
+        Row(
+          children: [
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isBleLiveHr
+                        ? cs.primary.withValues(alpha: 0.45)
+                        : cs.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.favorite,
+                          size: 16,
+                          color: Colors.redAccent.shade200,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          isBleLiveHr ? 'Live HR' : 'Heart rate',
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      heartRateBpm != null ? '$heartRateBpm bpm' : 'No data',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      heartRateAt ?? 'Connect band or sync',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.bedtime_outlined,
+                          size: 16,
+                          color: cs.tertiary,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Sleep',
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      sleepMinutes > 0
+                          ? '${sleepMinutes ~/ 60}h ${sleepMinutes % 60}m'
+                          : 'No data',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      sleepDetail ?? 'Last night',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (vitalChips.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Text(
+            'Vitals',
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: vitalChips),
+        ],
+        if (extraChips.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Text(
+            'Activity, Nutrition & Body',
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: extraChips),
+        ],
+        if (cycleNote != null && cycleNote.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            cycleNote,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+          ),
+        ],
+        const SizedBox(height: 14),
+        Text(
+          'Workouts today',
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        if (_workouts.isEmpty)
+          Text(
+            'No workouts logged today.',
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+          )
+        else
+          for (final w in _workouts)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.fitness_center),
+              title: Text((w['title'] as String?) ?? 'Workout'),
+              subtitle: Text(
+                '${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min',
+              ),
+            ),
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  dataSources.isNotEmpty
+                      ? 'Active sources: ${dataSources.join(' · ')}'
+                      : 'No data written by active sources yet.',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(() => _tabIndex = 1),
+                child: const Text('Connections'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnectionsTab(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ble = _bleData;
+    final bleConnected = ble['connected'] == true;
+    final bleName = (ble['deviceName'] as String?) ?? '';
+    final bleAddr = (ble['deviceAddress'] as String?) ?? '';
+    final bleBpm = ble['heartRateBpm'] as int?;
+    final bleBat = ble['batteryPct'] as int?;
+    final bleNote = (ble['protocolNote'] as String?) ?? '';
+    final bleServices = ((ble['services'] as List?) ?? const [])
+        .map((e) => '$e')
+        .toList();
+
+    final xm = _xiaomiData;
+    final xmConnected = xm['connected'] == true;
+    final xmAccount = (xm['accountLabel'] as String?) ?? '';
+    final xmRegion = (xm['region'] as String?) ?? _xiaomiRegion;
+    final xmLastSync = (xm['lastSyncAt'] as String?) ?? 'Never';
+    final xmSteps = (xm['steps'] as int?) ?? 0;
+    final xmHr = xm['heartRateBpm'] as int?;
+    final xmSleep = (xm['sleepMinutes'] as int?) ?? 0;
+    final xmError = (xm['lastError'] as String?) ?? '';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1. Direct Bluetooth Band (BLE)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: bleConnected
+                  ? cs.primary.withValues(alpha: 0.45)
+                  : cs.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.bluetooth_connected, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Direct Bluetooth Band (BLE)',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  _statusBadge(
+                    context,
+                    icon: bleConnected ? Icons.check_circle : Icons.link_off,
+                    label: bleConnected ? 'Connected' : 'Off',
+                    active: bleConnected,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                bleConnected
+                    ? '$bleName ($bleAddr)${bleBat != null ? ' · $bleBat% battery' : ''}${bleBpm != null ? ' · $bleBpm bpm live' : ''}'
+                    : 'Connect directly to a BLE heart-rate monitor, Mi Band, or smartwatch over Bluetooth.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              if (bleNote.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  bleNote,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: cs.primary,
+                  ),
+                ),
+              ],
+              if (bleServices.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final s in bleServices)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(s, style: const TextStyle(fontSize: 11)),
+                      ),
+                  ],
+                ),
+              ],
+              if (_bleMessage.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _bleMessage,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: (_bleScanning || _bleBusy) ? null : _scanBle,
+                    icon: _bleScanning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.bluetooth_searching, size: 18),
+                    label: Text(_bleScanning ? 'Scanning...' : 'Scan Bands'),
+                  ),
+                  if (bleConnected)
+                    OutlinedButton.icon(
+                      onPressed: _bleBusy ? null : () => _disconnectBle(forget: false),
+                      icon: const Icon(Icons.link_off, size: 18),
+                      label: const Text('Disconnect'),
+                    ),
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => _showBleKeyField = !_showBleKeyField),
+                    child: Text(_showBleKeyField ? 'Hide Auth Key' : 'Xiaomi Auth Key'),
+                  ),
+                ],
+              ),
+              if (_showBleKeyField) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _bleAuthKeyCtrl,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Xiaomi 16-byte BLE Auth Key (optional)',
+                    hintText: '32 hex characters',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              if (_bleDevices.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final d in _bleDevices.take(6))
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      d['likelyWearable'] == true
+                          ? Icons.watch
+                          : Icons.bluetooth,
+                      size: 20,
+                    ),
+                    title: Text('${d['name'] ?? 'Device'}'),
+                    subtitle: Text(
+                      '${d['address'] ?? ''}${d['bonded'] == true ? ' · Paired' : ''}',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: _bleBusy
+                          ? null
+                          : () => _connectBleDevice(
+                              '${d['address'] ?? ''}',
+                              '${d['name'] ?? 'Band'}',
+                            ),
+                      child: const Text('Connect'),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Xiaomi Cloud (Mi Fitness)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: xmConnected
+                  ? cs.primary.withValues(alpha: 0.45)
+                  : cs.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.cloud_sync_outlined, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Xiaomi Cloud (Mi Fitness)',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  _statusBadge(
+                    context,
+                    icon: xmConnected ? Icons.cloud_done : Icons.cloud_off,
+                    label: xmConnected ? xmRegion.toUpperCase() : 'Off',
+                    active: xmConnected,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (xmConnected) ...[
+                Text(
+                  'Signed in as $xmAccount · Last sync: $xmLastSync',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _metricPill(context, 'Xiaomi Steps', '$xmSteps'),
+                    if (xmHr != null) _metricPill(context, 'Xiaomi HR', '$xmHr bpm'),
+                    if (xmSleep > 0)
+                      _metricPill(
+                        context,
+                        'Xiaomi Sleep',
+                        '${xmSleep ~/ 60}h ${xmSleep % 60}m',
+                      ),
+                  ],
+                ),
+                if (xmError.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    xmError,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: cs.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _xiaomiBusy ? null : _syncXiaomi,
+                      icon: _xiaomiBusy
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync, size: 18),
+                      label: const Text('Sync Now'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _xiaomiBusy ? null : _disconnectXiaomi,
+                      icon: const Icon(Icons.logout, size: 18),
+                      label: const Text('Disconnect'),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                Text(
+                  'Pull steps, heart rate, and sleep directly from your Mi Fitness Xiaomi Cloud account while Mi Fitness stays paired to your band.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: _xiaomiRegion,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Xiaomi Cloud Region',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'sg', child: Text('India / Singapore (sg)')),
+                    DropdownMenuItem(value: 'de', child: Text('Europe (de)')),
+                    DropdownMenuItem(value: 'us', child: Text('United States / Global (us)')),
+                    DropdownMenuItem(value: 'ru', child: Text('Russia (ru)')),
+                    DropdownMenuItem(value: 'cn', child: Text('China Mainland (cn)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _xiaomiRegion = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                if (!_xiaomiTokenMode) ...[
+                  TextField(
+                    controller: _xiaomiUserCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Xiaomi Email, Phone, or Mi ID',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _xiaomiPassCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Xiaomi Account Password',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ] else ...[
+                  TextField(
+                    controller: _xiaomiUidCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Xiaomi User ID',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _xiaomiTokenCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Service Token',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _xiaomiSecCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Security Key (ssecurity)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+                if (_xiaomiMessage.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _xiaomiMessage,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: cs.primary,
+                    ),
+                  ),
+                ],
+                if (_xiaomiVerifyUrl.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      unawaited(
+                        _androidToolsChannel.invokeMethod<bool>('openUrl', {
+                          'url': _xiaomiVerifyUrl,
+                        }),
+                      );
+                    },
+                    icon: const Icon(Icons.verified_user_outlined, size: 18),
+                    label: const Text('Open Xiaomi 2FA Verification'),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _xiaomiBusy ? null : _loginXiaomi,
+                      icon: _xiaomiBusy
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.login, size: 18),
+                      label: Text(_xiaomiTokenMode ? 'Connect Token' : 'Sign In & Sync'),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _xiaomiTokenMode = !_xiaomiTokenMode),
+                      child: Text(
+                        _xiaomiTokenMode ? 'Use Password' : 'Use Session Token',
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 3. Google Health Connect
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.health_and_safety_outlined, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Google Health Connect',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  _statusBadge(
+                    context,
+                    icon: _granted ? Icons.check_circle : Icons.error_outline,
+                    label: _granted ? 'Connected' : 'Setup',
+                    active: _granted,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Reads Samsung Health, Google Fit, Gadgetbridge, and any app that writes to Android Health Connect.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _connectHealth,
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: const Text('Permissions'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        await _androidToolsChannel.invokeMethod<bool>(
+                          'openHealthSettings',
+                        );
+                      } catch (_) {}
+                    },
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: const Text('Health Settings'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bleConnected = _bleData['connected'] == true;
+    final xmConnected = _xiaomiData['connected'] == true;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        24 + MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 560),
+        constraints: const BoxConstraints(maxHeight: 640),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -512,250 +1610,94 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   Icon(Icons.directions_walk, color: cs.primary),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      'Google Health Fitness',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Google Health Fitness',
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          'Health Connect · BLE Band · Xiaomi Cloud',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: cs.onSurfaceVariant),
+                        ),
+                      ],
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Manage Health permissions',
-                    onPressed: _connectHealth,
-                    icon: const Icon(Icons.tune),
-                  ),
-                  IconButton(
-                    tooltip: 'Refresh fitness',
-                    onPressed: _loading ? null : _load,
+                    tooltip: 'Sync all sources',
+                    onPressed: _loading
+                        ? null
+                        : () => _load(triggerExternalSync: true),
                     icon: const Icon(Icons.refresh),
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              // Live connection status pills
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _statusBadge(
+                    context,
+                    icon: Icons.favorite_outline,
+                    label: 'Health Connect',
+                    active: _granted,
+                    onTap: () => setState(() => _tabIndex = 1),
+                  ),
+                  _statusBadge(
+                    context,
+                    icon: Icons.bluetooth,
+                    label: bleConnected
+                        ? '${_bleData['deviceName'] ?? 'BLE Band'}'
+                        : 'BLE Band',
+                    active: bleConnected,
+                    onTap: () => setState(() => _tabIndex = 1),
+                  ),
+                  _statusBadge(
+                    context,
+                    icon: Icons.cloud_outlined,
+                    label: xmConnected ? 'Xiaomi Cloud' : 'Xiaomi',
+                    active: xmConnected,
+                    onTap: () => setState(() => _tabIndex = 1),
+                  ),
+                ],
+              ),
               const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 0,
+                      icon: Icon(Icons.insights_outlined, size: 18),
+                      label: Text('Overview'),
+                    ),
+                    ButtonSegment(
+                      value: 1,
+                      icon: Icon(Icons.hub_outlined, size: 18),
+                      label: Text('Connections'),
+                    ),
+                  ],
+                  selected: {_tabIndex},
+                  onSelectionChanged: (s) {
+                    if (s.isNotEmpty) setState(() => _tabIndex = s.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
               if (_loading)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 32),
                   child: Center(child: CircularProgressIndicator()),
                 )
-              else if (!_sdkAvailable)
-                Text(
-                  _message.isNotEmpty
-                      ? _message
-                      : 'Install Google Health Connect from the Play Store to view health data here.',
-                )
-              else if (!_granted)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _message.isNotEmpty
-                          ? _message
-                          : 'Connect Google Health Connect so ENO can show your Activity, Sleep, Vitals, Nutrition, Body, and Cycle data.',
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _connectHealth,
-                          icon: const Icon(Icons.favorite_outline),
-                          label: const Text('Connect Google Health'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            try {
-                              await _androidToolsChannel.invokeMethod<bool>(
-                                'openHealthSettings',
-                              );
-                            } catch (_) {}
-                          },
-                          icon: const Icon(Icons.settings_outlined),
-                          label: const Text('Open Health Settings'),
-                        ),
-                      ],
-                    ),
-                  ],
-                )
-              else ...[
-                if (availableSources.length > 1) ...[
-                  Text(
-                    'Data source',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final src in availableSources)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(src.label),
-                              selected: selectedSource == src.packageName,
-                              onSelected: (_) => _selectSource(src.packageName),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: Card(
-                        elevation: 0,
-                        color: cs.primaryContainer.withValues(alpha: 0.45),
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Steps today',
-                                style: Theme.of(context).textTheme.labelMedium,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '$steps',
-                                style: Theme.of(context).textTheme.headlineMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              const SizedBox(height: 6),
-                              LinearProgressIndicator(value: progress),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Card(
-                        elevation: 0,
-                        color: cs.secondaryContainer.withValues(alpha: 0.45),
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Active kcal today',
-                                style: Theme.of(context).textTheme.labelMedium,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '$activeCalories kcal',
-                                style: Theme.of(context).textTheme.headlineSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                '${_workouts.length} workout(s) today',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (extraChips.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Activity, Sleep, Nutrition & Body',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 8, runSpacing: 8, children: extraChips),
-                ],
-                if (vitalChips.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Text(
-                    'Vitals',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 8, runSpacing: 8, children: vitalChips),
-                ],
-                if (cycleNote != null && cycleNote.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    cycleNote,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Text(
-                  'Workouts today',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                if (_workouts.isEmpty)
-                  Text(
-                    'No workouts logged in Google Health Connect today.',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                  )
-                else
-                  for (final w in _workouts)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.fitness_center),
-                      title: Text((w['title'] as String?) ?? 'Workout'),
-                      subtitle: Text(
-                        '${w['when'] ?? ''} · ${w['durationMin'] ?? 0} min',
-                      ),
-                    ),
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        dataSources.isNotEmpty
-                            ? 'Active Health Connect sources: ${dataSources.join(' · ')}'
-                            : (selectedSource.isNotEmpty
-                                  ? 'No records written to Health Connect by this source yet.'
-                                  : 'No Health Connect records found yet.'),
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (dataSources.isEmpty ||
-                          !dataSources.any((s) => s.toLowerCase().contains('mi fitness'))) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          'Using Mi Fitness? Open Mi Fitness → Profile → Third-party data → Health Connect → Connect & Allow all, then pull down to sync your band and tap Refresh here.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+              else if (_tabIndex == 0)
+                _buildOverviewTab(context)
+              else
+                _buildConnectionsTab(context),
             ],
           ),
         ),

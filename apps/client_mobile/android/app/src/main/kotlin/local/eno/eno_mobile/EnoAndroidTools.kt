@@ -80,13 +80,17 @@ import kotlin.math.roundToInt
 class EnoAndroidTools(private val activity: Activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val calendarManager = EnoCalendarManager(activity)
+    private val bleManager = EnoBleFitnessManager.getInstance(activity)
+    private val xiaomiClient = EnoXiaomiCloudClient.getInstance(activity)
     private val calendarReadCode = 8401
     private val calendarWriteCode = 8402
     private val healthPermCode = 8403
     private val calendarSheetPermCode = 8404
+    private val blePermCode = 8405
 
     private var pendingCalendarRead: MethodChannel.Result? = null
     private var pendingCalendarWrite: Pair<MethodCall, MethodChannel.Result>? = null
+    private var pendingBlePermResult: MethodChannel.Result? = null
     private var pendingLaunchTab: String? = null
     private var pendingLaunchEventId: Long? = null
 
@@ -283,6 +287,92 @@ class EnoAndroidTools(private val activity: Activity) {
                         openAppSettingsIntent()
                         safeSuccess(result, true)
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")?.trim().orEmpty()
+                        val ok = if (url.startsWith("http://") || url.startsWith("https://")) {
+                            try {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                true
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        } else false
+                        safeSuccess(result, ok)
+                    }
+                    // Direct BLE Fitness Band methods
+                    "bleGetStatus" -> safeSuccess(result, bleManager.getSnapshot())
+                    "bleRequestPermissions" -> {
+                        if (bleManager.hasPermissions()) {
+                            safeSuccess(result, true)
+                        } else {
+                            pendingBlePermResult?.let { safeSuccess(it, false) }
+                            pendingBlePermResult = result
+                            try {
+                                activity.requestPermissions(bleManager.requiredPermissions(), blePermCode)
+                            } catch (_: Throwable) {
+                                pendingBlePermResult = null
+                                safeSuccess(result, false)
+                            }
+                        }
+                    }
+                    "bleScanDevices" -> {
+                        val ms = (call.argument<Number>("durationMs"))?.toLong() ?: 5000L
+                        bleManager.scanDevices(durationMs = ms.coerceIn(2000L, 10000L)) { res ->
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "bleConnect" -> {
+                        val addr = call.argument<String>("address") ?: ""
+                        val name = call.argument<String>("name")
+                        val key = call.argument<String>("authKey")
+                        safeSuccess(result, bleManager.connect(addr, name, key))
+                    }
+                    "bleSaveAuthKey" -> {
+                        val key = call.argument<String>("authKey") ?: ""
+                        bleManager.saveAuthKey(key)
+                        safeSuccess(result, true)
+                    }
+                    "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
+                    "bleDisconnect" -> {
+                        val forget = call.argument<Boolean>("forget") ?: false
+                        bleManager.disconnect(forget)
+                        safeSuccess(result, true)
+                    }
+                    // Xiaomi Cloud (Mi Fitness) methods
+                    "xiaomiGetStatus" -> safeSuccess(result, xiaomiClient.getStatus())
+                    "xiaomiLogin" -> {
+                        val user = call.argument<String>("username") ?: ""
+                        val pass = call.argument<String>("password") ?: ""
+                        val region = call.argument<String>("region") ?: "sg"
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                xiaomiClient.login(user, pass, region)
+                            }
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "xiaomiConnectToken" -> {
+                        val uid = call.argument<String>("userId") ?: ""
+                        val tok = call.argument<String>("serviceToken") ?: ""
+                        val sec = call.argument<String>("ssecurity") ?: ""
+                        val region = call.argument<String>("region") ?: "sg"
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                xiaomiClient.connectWithToken(uid, tok, sec, region)
+                            }
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "xiaomiSync" -> {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { xiaomiClient.syncToday() }
+                            safeSuccess(result, res)
+                        }
+                    }
+                    "xiaomiDisconnect" -> {
+                        xiaomiClient.disconnect()
+                        safeSuccess(result, true)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (_: Throwable) {
@@ -332,6 +422,12 @@ class EnoAndroidTools(private val activity: Activity) {
             activity.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
         if (code == calendarSheetPermCode) return true
+        if (code == blePermCode) {
+            val res = pendingBlePermResult
+            pendingBlePermResult = null
+            if (res != null) safeSuccess(res, bleManager.hasPermissions())
+            return true
+        }
         if (code == calendarReadCode && pendingCalendarRead != null) {
             val res = pendingCalendarRead!!
             pendingCalendarRead = null
@@ -1137,22 +1233,147 @@ class EnoAndroidTools(private val activity: Activity) {
         )
     }
 
+    private fun mergeExternalSources(base: Map<String, Any?>): Map<String, Any?> {
+        val merged = base.toMutableMap()
+        val bleSnap = bleManager.getSnapshot()
+        val xiaomiSnap = xiaomiClient.getStatus()
+        merged["ble"] = bleSnap
+        merged["xiaomi"] = xiaomiSnap
+
+        val selected = (merged["selectedHealthSource"] as? String) ?: ""
+        val sources = ((merged["dataSources"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()).toMutableList()
+        val avail = ((merged["availableHealthSources"] as? List<*>)?.mapNotNull {
+            @Suppress("UNCHECKED_CAST")
+            it as? Map<String, Any?>
+        } ?: emptyList()).toMutableList()
+
+        val bleConnected = bleSnap["connected"] == true
+        val xiaomiConnected = xiaomiSnap["connected"] == true
+
+        if (bleConnected) {
+            val bleName = (bleSnap["deviceName"] as? String)?.takeIf { it.isNotBlank() } ?: "BLE Band"
+            avail.add(mapOf("packageName" to "eno:ble", "label" to "BLE · $bleName"))
+        }
+        if (xiaomiConnected) {
+            avail.add(mapOf("packageName" to "eno:xiaomi_cloud", "label" to "Xiaomi Cloud"))
+        }
+
+        val allowBle = selected.isEmpty() || selected == "eno:ble"
+        val allowXiaomi = selected.isEmpty() || selected == "eno:xiaomi_cloud"
+
+        var steps = (merged["steps"] as? Int) ?: 0
+        var activeCal = (merged["activeCalories"] as? Int) ?: (merged["calories"] as? Int) ?: 0
+        var distanceKm = (merged["distanceKm"] as? Number)?.toDouble() ?: 0.0
+        var sleepMin = (merged["sleepMinutes"] as? Int) ?: 0
+        var hrBpm = merged["heartRateBpm"] as? Int
+        var hrAt = merged["heartRateAt"] as? String
+        var hrMin = merged["heartRateMin"] as? Int
+        var hrMax = merged["heartRateMax"] as? Int
+        var hrAvg = merged["heartRateAvg"] as? Int
+
+        if (selected == "eno:ble" || selected == "eno:xiaomi_cloud") {
+            steps = 0
+            activeCal = 0
+            distanceKm = 0.0
+            sleepMin = 0
+            hrBpm = null
+            hrAt = null
+            hrMin = null
+            hrMax = null
+            hrAvg = null
+            sources.clear()
+        }
+
+        if (allowXiaomi && xiaomiConnected) {
+            val xSteps = (xiaomiSnap["steps"] as? Int) ?: 0
+            val xCal = (xiaomiSnap["activeCalories"] as? Int) ?: 0
+            val xDist = (xiaomiSnap["distanceKm"] as? Number)?.toDouble() ?: 0.0
+            val xSleep = (xiaomiSnap["sleepMinutes"] as? Int) ?: 0
+            val xHr = xiaomiSnap["heartRateBpm"] as? Int
+            val xMin = xiaomiSnap["heartRateMin"] as? Int
+            val xMax = xiaomiSnap["heartRateMax"] as? Int
+            val xAvg = xiaomiSnap["heartRateAvg"] as? Int
+            if (xSteps > steps) steps = xSteps
+            if (xCal > activeCal) activeCal = xCal
+            if (xDist > distanceKm) distanceKm = xDist
+            if (xSleep > sleepMin) sleepMin = xSleep
+            if (hrBpm == null && xHr != null) {
+                hrBpm = xHr
+                hrAt = xiaomiSnap["lastSyncAt"] as? String
+            }
+            if (hrMin == null && xMin != null) hrMin = xMin
+            if (hrMax == null && xMax != null) hrMax = xMax
+            if (hrAvg == null && xAvg != null) hrAvg = xAvg
+            if (xSteps > 0 || xSleep > 0 || xHr != null) {
+                sources.add("Xiaomi Cloud")
+            }
+        }
+
+        if (allowBle && bleConnected) {
+            val bHr = bleSnap["heartRateBpm"] as? Int
+            val bSteps = (bleSnap["steps"] as? Int) ?: 0
+            val bCal = (bleSnap["calories"] as? Int) ?: 0
+            val bDist = (bleSnap["distanceKm"] as? Number)?.toDouble() ?: 0.0
+            if (bHr != null) {
+                hrBpm = bHr
+                hrAt = "BLE Live · ${(bleSnap["heartRateAt"] as? String) ?: "now"}"
+            }
+            if (bSteps > steps) steps = bSteps
+            if (bCal > activeCal) activeCal = bCal
+            if (bDist > distanceKm) distanceKm = bDist
+            if (bHr != null || bSteps > 0) {
+                val bleName = (bleSnap["deviceName"] as? String)?.takeIf { it.isNotBlank() } ?: "BLE Band"
+                sources.add("BLE ($bleName)")
+            }
+        }
+
+        merged["steps"] = steps
+        merged["activeCalories"] = activeCal
+        merged["calories"] = activeCal
+        merged["distanceKm"] = distanceKm
+        merged["sleepMinutes"] = sleepMin
+        merged["heartRateBpm"] = hrBpm
+        merged["heartRateAt"] = hrAt
+        merged["heartRateMin"] = hrMin
+        merged["heartRateMax"] = hrMax
+        merged["heartRateAvg"] = hrAvg
+        merged["dataSources"] = sources.distinct()
+        merged["availableHealthSources"] = avail
+
+        if (bleConnected || xiaomiConnected) {
+            merged["granted"] = true
+        }
+
+        val summaryLines = mutableListOf<String>()
+        summaryLines.add("Steps today: $steps")
+        if (activeCal > 0) summaryLines.add("Active calories today: $activeCal kcal")
+        if (distanceKm > 0.0) summaryLines.add("Distance today: $distanceKm km")
+        if (sleepMin > 0) summaryLines.add("Sleep: ${sleepMin / 60}h ${sleepMin % 60}m")
+        if (hrBpm != null) summaryLines.add("Heart rate: $hrBpm bpm${if (!hrAt.isNullOrBlank()) " ($hrAt)" else ""}")
+        if (sources.isNotEmpty()) summaryLines.add("Sources: ${sources.distinct().joinToString(", ")}")
+        val origSummary = merged["summaryText"] as? String
+        if (bleConnected || xiaomiConnected || origSummary.isNullOrBlank()) {
+            merged["summaryText"] = "ENO Fitness Summary:\n- " + summaryLines.joinToString("\n- ")
+        }
+        return merged
+    }
+
     private fun handleGetHealthSummary(result: MethodChannel.Result) {
         scope.launch {
             try {
                 val status = HealthConnectClient.getSdkStatus(activity)
                 if (status != HealthConnectClient.SDK_AVAILABLE) {
-                    safeSuccess(
-                        result,
+                    val fallback = mergeExternalSources(
                         mapOf(
                             "sdkAvailable" to false,
                             "granted" to false,
                             "steps" to 0,
                             "calories" to 0,
                             "workouts" to emptyList<Map<String, Any?>>(),
-                            "message" to "Google Health Connect is not installed or needs an update. Install or enable Health Connect in Android Settings / Play Store.",
+                            "message" to "Google Health Connect is not installed or needs an update.",
                         )
                     )
+                    safeSuccess(result, fallback)
                     return@launch
                 }
                 val client = HealthConnectClient.getOrCreate(activity)
@@ -1160,21 +1381,21 @@ class EnoAndroidTools(private val activity: Activity) {
                     client.permissionController.getGrantedPermissions()
                 }
                 if (granted.isEmpty()) {
-                    safeSuccess(
-                        result,
+                    val fallback = mergeExternalSources(
                         mapOf(
                             "sdkAvailable" to true,
                             "granted" to false,
                             "steps" to 0,
                             "calories" to 0,
                             "workouts" to emptyList<Map<String, Any?>>(),
-                            "message" to "Tap Connect Google Health (or Open Health Settings) to allow Activity, Sleep, Vitals, Nutrition, Body, and Cycle data for ENO AI, then tap Refresh.",
+                            "message" to "Connect Google Health Connect, a Bluetooth band, or Xiaomi Cloud to view your fitness data.",
                         )
                     )
+                    safeSuccess(result, fallback)
                     return@launch
                 }
                 val payload = withContext(Dispatchers.IO) {
-                    collectFullHealthData(client, granted)
+                    mergeExternalSources(collectFullHealthData(client, granted))
                 }
                 EnoWidgetState.saveHealthSnapshot(activity, payload)
                 EnoWidgetUpdater.refreshAllWidgets(activity)
@@ -1182,13 +1403,15 @@ class EnoAndroidTools(private val activity: Activity) {
             } catch (t: Throwable) {
                 safeSuccess(
                     result,
-                    mapOf(
-                        "sdkAvailable" to true,
-                        "granted" to false,
-                        "steps" to 0,
-                        "calories" to 0,
-                        "workouts" to emptyList<Map<String, Any?>>(),
-                        "message" to "Could not read Google Health Connect (${t.javaClass.simpleName}: ${t.message ?: ""}).",
+                    mergeExternalSources(
+                        mapOf(
+                            "sdkAvailable" to true,
+                            "granted" to false,
+                            "steps" to 0,
+                            "calories" to 0,
+                            "workouts" to emptyList<Map<String, Any?>>(),
+                            "message" to "Could not read Google Health Connect (${t.javaClass.simpleName}: ${t.message ?: ""}).",
+                        )
                     )
                 )
             }
@@ -1199,31 +1422,32 @@ class EnoAndroidTools(private val activity: Activity) {
         scope.launch {
             try {
                 val status = HealthConnectClient.getSdkStatus(activity)
-                if (status != HealthConnectClient.SDK_AVAILABLE) {
-                    safeSuccess(
-                        result,
-                        "Google Health Connect is not installed or unavailable on this phone. Install Health Connect from the Play Store to share health data with ENO."
-                    )
-                    return@launch
+                val data = if (status == HealthConnectClient.SDK_AVAILABLE) {
+                    val client = HealthConnectClient.getOrCreate(activity)
+                    val granted = withContext(Dispatchers.IO) {
+                        client.permissionController.getGrantedPermissions()
+                    }
+                    if (granted.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            mergeExternalSources(collectFullHealthData(client, granted))
+                        }
+                    } else {
+                        mergeExternalSources(mapOf("granted" to false, "steps" to 0))
+                    }
+                } else {
+                    mergeExternalSources(mapOf("granted" to false, "steps" to 0))
                 }
-                val client = HealthConnectClient.getOrCreate(activity)
-                val granted = withContext(Dispatchers.IO) {
-                    client.permissionController.getGrantedPermissions()
-                }
-                if (granted.isEmpty()) {
+                if (data["granted"] != true) {
                     openHealthSettingsIntent()
                     safeSuccess(
                         result,
-                        "Opened Google Health Connect permissions. Allow the health categories you want to share with ENO AI, then ask again."
+                        "Opened Google Health Connect permissions. You can also connect a BLE fitness band or Xiaomi Cloud in ENO's Fitness Hub."
                     )
                     return@launch
                 }
-                val data = withContext(Dispatchers.IO) {
-                    collectFullHealthData(client, granted)
-                }
-                safeSuccess(result, data["summaryText"] as? String ?: "Google Health Connect data unavailable.")
+                safeSuccess(result, data["summaryText"] as? String ?: "Fitness data unavailable.")
             } catch (t: Throwable) {
-                safeSuccess(result, "Could not read Google Health Connect right now (${t.javaClass.simpleName}).")
+                safeSuccess(result, "Could not read fitness data right now (${t.javaClass.simpleName}).")
             }
         }
     }
