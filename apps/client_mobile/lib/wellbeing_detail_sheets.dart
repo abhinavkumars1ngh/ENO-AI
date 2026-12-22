@@ -395,46 +395,49 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                       const SizedBox(height: 14),
                       if (stages.isNotEmpty) ...[
                         // Stage Legend + Stepped Hypnogram with Left Y-Axis Labels
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(
-                              width: 44,
-                              height: 156,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  for (final lbl in const ['Awake', 'REM', 'Core', 'Deep'])
-                                    Text(
-                                      lbl,
-                                      style: Theme.of(context).textTheme.labelSmall
-                                          ?.copyWith(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: cs.onSurfaceVariant,
-                                          ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: SizedBox(
+                        SizedBox(
+                          height: 156,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 44,
                                 height: 156,
-                                child: CustomPaint(
-                                  painter: _SleepHypnogramPainter(
-                                    stages: stages,
-                                    gridColor: cs.outlineVariant.withValues(alpha: 0.35),
-                                    awakeColor: const Color(0xFFE89A78),
-                                    remColor: const Color(0xFF8DA2E8),
-                                    lightColor: const Color(0xFF6FB596),
-                                    deepColor: const Color(0xFF4B6FA8),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (final lbl in const ['Awake', 'REM', 'Core', 'Deep'])
+                                      Text(
+                                        lbl,
+                                        style: Theme.of(context).textTheme.labelSmall
+                                            ?.copyWith(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 156,
+                                  child: CustomPaint(
+                                    painter: _SleepHypnogramPainter(
+                                      stages: stages,
+                                      gridColor: cs.outlineVariant.withValues(alpha: 0.35),
+                                      awakeColor: const Color(0xFFE89A78),
+                                      remColor: const Color(0xFF8DA2E8),
+                                      lightColor: const Color(0xFF6FB596),
+                                      deepColor: const Color(0xFF4B6FA8),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Padding(
@@ -457,37 +460,39 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                         ),
                         const SizedBox(height: 14),
                         // Sleek proportional stage composition bar
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: SizedBox(
-                            height: 8,
-                            child: Row(
-                              children: [
-                                if (deepMin > 0)
-                                  Expanded(
-                                    flex: deepMin,
-                                    child: Container(color: const Color(0xFF4B6FA8)),
-                                  ),
-                                if (lightMin > 0)
-                                  Expanded(
-                                    flex: lightMin,
-                                    child: Container(color: const Color(0xFF6FB596)),
-                                  ),
-                                if (remMin > 0)
-                                  Expanded(
-                                    flex: remMin,
-                                    child: Container(color: const Color(0xFF8DA2E8)),
-                                  ),
-                                if (awakeMin > 0)
-                                  Expanded(
-                                    flex: awakeMin,
-                                    child: Container(color: const Color(0xFFE89A78)),
-                                  ),
-                              ],
+                        if (deepMin + lightMin + remMin + awakeMin > 0) ...[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: SizedBox(
+                              height: 8,
+                              child: Row(
+                                children: [
+                                  if (deepMin > 0)
+                                    Expanded(
+                                      flex: deepMin,
+                                      child: Container(color: const Color(0xFF4B6FA8)),
+                                    ),
+                                  if (lightMin > 0)
+                                    Expanded(
+                                      flex: lightMin,
+                                      child: Container(color: const Color(0xFF6FB596)),
+                                    ),
+                                  if (remMin > 0)
+                                    Expanded(
+                                      flex: remMin,
+                                      child: Container(color: const Color(0xFF8DA2E8)),
+                                    ),
+                                  if (awakeMin > 0)
+                                    Expanded(
+                                      flex: awakeMin,
+                                      child: Container(color: const Color(0xFFE89A78)),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
+                          const SizedBox(height: 16),
+                        ],
                       ] else ...[
                         Text(
                           'Connect your Mi Band and sync history to see your minute-by-minute sleep hypnogram.',
@@ -1351,7 +1356,9 @@ class _SleepHypnogramPainter extends CustomPainter {
       final h = rowH - 12;
       final centerY = top + h / 2;
 
-      if (prevCenterY != null && prevColor != null) {
+      if (prevCenterY != null &&
+          prevColor != null &&
+          (prevCenterY - centerY).abs() > 0.5) {
         final connPaint = Paint()
           ..shader = LinearGradient(
             begin: Alignment.topCenter,
