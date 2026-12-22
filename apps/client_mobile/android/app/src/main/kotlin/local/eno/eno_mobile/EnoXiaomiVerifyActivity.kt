@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -17,13 +18,14 @@ import android.widget.TextView
 
 /**
  * In-app Xiaomi 2FA verification WebView that shares the exact deviceId cookie with
- * EnoXiaomiCloudClient so that once Xiaomi shows "OK" / verification complete, ENO
- * captures the verified cookies (passToken, cUserId, serviceToken) and finishes sign-in
- * automatically.
+ * EnoXiaomiCloudClient. Allows Xiaomi's full 2FA redirect chain (including
+ * /identity/result/check and /sts) to finish executing before reading passToken /
+ * serviceToken cookies from CookieManager.
  */
 class EnoXiaomiVerifyActivity : Activity() {
 
     companion object {
+        private const val TAG = "ENO_XIAOMI"
         const val EXTRA_URL = "verify_url"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_COOKIES = "cookies"
@@ -104,18 +106,26 @@ class EnoXiaomiVerifyActivity : Activity() {
                     view: WebView?,
                     request: WebResourceRequest?
                 ): Boolean {
-                    val nextUrl = request?.url?.toString().orEmpty()
-                    if (isCompletionUrl(nextUrl)) {
-                        finishWithCookies(verified = true)
-                        return true
-                    }
+                    // Always let Xiaomi complete its full redirect chain (including
+                    // /identity/result/check and /sts) so the server sets passToken/serviceToken!
                     return false
                 }
 
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     super.onPageFinished(view, pageUrl)
                     val u = pageUrl.orEmpty()
-                    if (isCompletionUrl(u)) {
+                    cm.flush()
+                    val acc = cm.getCookie("https://account.xiaomi.com").orEmpty()
+                    val hlth = cm.getCookie("https://hlth.io.mi.com").orEmpty()
+                    val hasPassToken = acc.contains("passToken=")
+                    val hasServiceToken = hlth.contains("serviceToken=") || acc.contains("serviceToken=")
+                    Log.d(
+                        TAG,
+                        "2FA WebView finished url=${u.substringBefore("?")} hasPassToken=$hasPassToken hasServiceToken=$hasServiceToken"
+                    )
+                    if (hasServiceToken || (hasPassToken && !u.contains("/identity/auth"))) {
+                        finishWithCookies(verified = true)
+                    } else if (u.contains("hlth.io.mi.com/sts") || u.contains("/fe/service/login/result")) {
                         finishWithCookies(verified = true)
                     }
                 }
@@ -132,14 +142,6 @@ class EnoXiaomiVerifyActivity : Activity() {
         }
     }
 
-    private fun isCompletionUrl(u: String): Boolean {
-        if (u.isBlank()) return false
-        return u.contains("hlth.io.mi.com/sts") ||
-            u.contains("account.xiaomi.com/pass/serviceLogin") ||
-            u.contains("identity/result/check") ||
-            u.contains("account.xiaomi.com/fe/service/login/result")
-    }
-
     private fun finishWithCookies(verified: Boolean) {
         if (finished) return
         finished = true
@@ -147,9 +149,14 @@ class EnoXiaomiVerifyActivity : Activity() {
         cm.flush()
         val accCookies = cm.getCookie("https://account.xiaomi.com").orEmpty()
         val hlthCookies = cm.getCookie("https://hlth.io.mi.com").orEmpty()
-        val combined = listOf(accCookies, hlthCookies)
+        val sgCookies = cm.getCookie("https://sg.hlth.io.mi.com").orEmpty()
+        val combined = listOf(accCookies, hlthCookies, sgCookies)
             .filter { it.isNotBlank() }
             .joinToString("; ")
+        Log.d(
+            TAG,
+            "2FA WebView returning verified=$verified hasPassToken=${combined.contains("passToken=")} hasServiceToken=${combined.contains("serviceToken=")}"
+        )
         val data = Intent().apply {
             putExtra(RESULT_VERIFIED, verified)
             putExtra(RESULT_COOKIES, combined)

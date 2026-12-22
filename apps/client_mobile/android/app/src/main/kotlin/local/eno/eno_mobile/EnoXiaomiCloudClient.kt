@@ -134,6 +134,7 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
             )
             val json1 = parseXiaomiJson(step1.body)
             val code1 = json1.optInt("code", -1)
+            Log.d(TAG, "Xiaomi step1 code=$code1 hasLoc=${json1.optString("location", "").isNotBlank()} hasSsec=${json1.optString("ssecurity", "").isNotBlank()} cookieKeys=${baseCookies.keys}")
 
             // If passToken from 2FA WebView already logged us in on Step 1, finish immediately!
             if (code1 == 0 && json1.optString("location", "").isNotBlank() && json1.optString("ssecurity", "").isNotBlank()) {
