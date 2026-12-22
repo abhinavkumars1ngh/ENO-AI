@@ -34,7 +34,7 @@ I started ENO because I know how much it matters to feel heard. Sometimes you wa
 
 This repository ships the **open infrastructure** that powers ENO:
 
-- **`apps/client_mobile`** — Cross-platform **Android + iOS** Flutter app with voice, text, camera sheet, iOS Shortcuts / App Intents, optional local Apple Health & Calendar/Reminders integrations, and one-tap switching between **Local Mode** (paired Mac / self-hosted gateway) and **Cloud Mode** (your own API keys).
+- **`apps/client_mobile`** — Cross-platform **Android + iOS** Flutter app with voice, text, camera sheet, native Generative UI cards, 5 persisted themes, a frosted 3×3 **ENO Space** folder menu, an interactive **Personal Wellbeing Space** (Google Health Connect, Direct BLE fitness band sync, Xiaomi Cloud, Apple Health, and Calendar/Reminders), and one-tap switching between **Cloud Mode** (your own API keys), **Mac Local Mode** (paired Mac / self-hosted gateway), and **InPhone Mode** (fully on-device Android inference via LiteRT-LM).
 - **`apps/server_mac`** — macOS Flutter menu-bar app (`Eno Server`) that supervises the local Python gateway, discovers installed models, manages Tailscale Serve, generates one-time QR pairing invitations, displays sanitized diagnostics, and revokes paired devices.
 - **`backend/`** — Python / FastAPI dual-mode inference gateway supporting local Apple Silicon MLX models (`LLM_BACKEND=mlx`) and OpenAI-compatible remote endpoints (`LLM_BACKEND=openai`), TLS-pinned WebSocket transport, per-device token auth, and SQLite persistence.
 - **`packages/eno_core`** — Shared MIT-licensed Dart protocol models, binary PCM audio framing, TLS certificate-pinning / Tailscale Serve CA client, and cross-language contract tests against `docs/fixtures/device-v1`.
@@ -42,6 +42,16 @@ This repository ships the **open infrastructure** that powers ENO:
 ### Public infrastructure, private intelligence
 
 Cloning this repository gives you the complete machinery to run, customize, and deploy your own ENO instance. It intentionally **excludes** the author's private fine-tuned weights, training datasets, proprietary persona prompts, personal memories, and private signing credentials. Generic demonstration prompts are included so you can run immediately and substitute your own models and prompts.
+
+---
+
+## What's new (latest: `v1.9.5`)
+
+- **InPhone — Fully On-Device AI (Android)**: Run small language models (such as `LFM2.5-1.2B-Instruct` and `Gemma 3 1B IT`) directly on your phone via **Google AI Edge LiteRT-LM** with offline on-device speech recognition — no internet, Mac, or cloud API required after downloading a model.
+- **Single-Surface Non-Blocking Dynamic Island (Android)**: One continuous, un-dimmed morphing overlay anchored around the camera cutout that keeps the living interactive ENO bear alive across listening, compact thinking, and speaking states while letting you keep using other apps normally. Supports Cloud, Mac Local, and offline InPhone modes plus live fitness tracking.
+- **Personal Wellbeing Space & Interactive Detail Sheets (Android)**: Concentric-ring Wellness Hero, 2×2 pastel bento cards, 7/30/90-day History tab, and tappable detail sheets for **Sleep Report & Hypnogram** (4-stage Awake/REM/Core/Deep chart with Y-axis labels, composition bar, sleep score & efficiency), **24-Hour Heart Rate Curve**, and **Walking Steps & Activity**.
+- **Direct Bluetooth (BLE) Fitness Band + Health Connect + Xiaomi Cloud (Android)**: Connect directly to supported BLE wearables (including Mi Smart Band 6 live 2s heart rate, real-time steps/calories/distance, AES-128 auth, and minute-by-minute sleep/HR/steps history sync with midnight rollover), alongside parallelized Google Health Connect queries with source filtering.
+- **Minimalist Layered UI & 5-Theme Appearance Picker**: Decluttered top bar with a frosted top-right **3×3 ENO Space folder popup**, **5 persisted themes** (System, Warm Ivory, Forest Dark, OLED Midnight, Warm Espresso), and native **Generative UI** cards for code, tables, and flowcharts.
 
 ---
 
@@ -54,15 +64,18 @@ Cloning this repository gives you the complete machinery to run, customize, and 
 | iOS app (`apps/client_mobile/ios`) & install/TestFlight scripts | **Implemented** | Free personal Xcode install (`install-iphone.sh`) + TestFlight pipeline (`upload-testflight.sh`) |
 | Mac menu-bar server (`apps/server_mac`) | **Implemented** | Process supervisor, QR pairing, TLS pinning, model selection, Tailscale Serve UI |
 | Local inference via MLX (Apple Silicon) | **Implemented** | Text (`mlx-lm`), optional vision (`mlx-vlm`), STT (`mlx-whisper`), TTS (`mlx-audio`) |
-| Cloud inference (direct mobile & gateway) | **Implemented** | Mobile direct: Gemini, Groq, Claude, OpenRouter, ModelUXAI; Gateway: OpenAI-compatible |
+| **InPhone** on-device inference via LiteRT-LM | **Implemented (Android)** | Fully offline on-device LLMs (`LFM2.5-1.2B`, `Gemma 3 1B`, etc.) + on-device STT |
+| Cloud inference (direct mobile & gateway) | **Implemented** | Mobile direct: Gemini, Groq, Claude, OpenRouter, ModelUXAI; Gateway: OpenAI-compatible; Generative UI cards |
 | Private remote access via Tailscale / Tailnet | **Implemented** | Direct tailnet IP (pinned TLS) or `tailscale serve --https` (`.ts.net` CA) |
-| iOS App Intents, Health & Calendar/Reminders | **Implemented (iOS)** | Requires user permission on device; Shortcuts templates included |
-| Living Mascot Engine, 2D physics & ENO's Space | **Implemented (iOS + Android)** | Local on-device Core Motion (iOS) & SensorManager (Android), 19 character states, TTS lip-sync, tiered reactions, and optional **ENO's Space** |
-| Android Companion Widgets & Floating Bear Overlay | **Implemented (Android)** | ENO Mini (2×2), ENO Companion (4×2), ENO Wellbeing (4×3/4×4), plus opt-in `TYPE_APPLICATION_OVERLAY` floating bear |
+| Living Mascot Engine, 2D physics & ENO's Space | **Implemented (iOS + Android)** | Local on-device Core Motion (iOS) & SensorManager (Android), 19 character states, TTS lip-sync, tiered reactions |
+| Non-blocking Dynamic Island & Default Digital Assistant | **Implemented (Android)** | Single-surface morphing overlay around the camera cutout; Power/corner-swipe activation; works with Cloud, Mac Local & offline InPhone |
+| Personal Wellbeing Space, BLE Band & Health Connect | **Implemented (Android)** | Direct BLE wearable sync (Mi Smart Band 6), parallelized Health Connect, Xiaomi Cloud, Sleep Hypnogram, 24h HR Curve, Steps & 7/30/90d History |
+| Android Companion & Wellbeing Home Widgets | **Implemented (Android)** | ENO Mini (2×2), ENO Companion (4×2), ENO Wellbeing (4×3/4×4), and Ask ENO AI pill widget |
 | Verified Google Calendar & Personal Planner ("Your Day") | **Implemented (Android)** | Prefers writable `com.google` calendars, read-back verified CRUD, origin badges & sync log |
+| Minimalist 3×3 Space Folder & 5-Theme Appearance System | **Implemented (Android + iOS)** | Frosted top-right folder menu + System, Warm Ivory, Forest Dark, OLED Midnight & Warm Espresso themes |
+| iOS App Intents, Health & Calendar/Reminders | **Implemented (iOS)** | Requires user permission on device; Shortcuts templates included |
 | iOS In-App Floating Companion | **Implemented (iOS)** | Draggable in-app companion (iOS does not allow third-party overlays above unrelated apps) |
 | iOS Picture-in-Picture floating pet & Live Activity | **Planned / Experimental** | Not yet enabled in this release |
-| Android Default Digital Assistant floating card & Home Widget | **Implemented** | Set ENO AI as Android's default digital assistant (Power/corner-swipe popup card) + Home Screen pill widget |
 
 ---
 
@@ -71,10 +84,12 @@ Cloning this repository gives you the complete machinery to run, customize, and 
 ```mermaid
 flowchart LR
     U["You"] -->|Voice, text or photo| M["ENO Mobile (Android / iOS)"]
+    M -->|"InPhone Mode (Android): Offline"| P["On-Device LiteRT-LM"]
     M -->|"Local Mode: TLS-pinned / Tailscale Serve WS"| S["ENO Gateway (Mac or Self-Hosted)"]
     S -->|"LLM_BACKEND=mlx"| L["Local MLX Models (Offline)"]
     S -->|"LLM_BACKEND=openai"| C1["Your OpenAI-Compatible Endpoint"]
     M -->|"Cloud Mode: HTTPS (Your API Key)"| C2["Gemini / Groq / Claude / OpenRouter"]
+    W["BLE Band / Health Connect / Calendar"] -.->|"On-device context"| M
 ```
 
 See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) for full details.
@@ -90,12 +105,14 @@ See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/pro
    - Optional checksum: [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
 2. Open the downloaded `ENO-AI.apk` from your notifications or **Files** app.
 3. If Android asks for permission, tap **Settings** → enable **Allow from this source** → go back and tap **Install**.
-4. Open **ENO AI** and choose how you want to run it:
-   - **Cloud Mode (fastest start)**: Go to **Settings → Cloud Mode**, pick a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI), paste your own API key and model ID, and start chatting immediately.
-   - **Local Mode (private on your Mac)**: Complete [Section 3 (Mac Setup)](#3-mac-setup-local-backend--desktop-app) below, then go to **Settings → Local Mode** and scan the QR code from **Eno Server**.
-5. **Optional — Make ENO pop up like Gemini (Default Digital Assistant + Home Screen Widget)**:
-   - **Default Assistant**: Go to Android **Settings → Apps → Default apps → Digital assistant app** → choose **ENO AI**. Long-press the Power button, swipe up from a bottom corner, or long-press Home from any screen to summon the floating ENO AI card.
-   - **Home Screen Widget**: Long-press your home screen → **Widgets** → add **Ask ENO AI**.
+4. Open **ENO AI** and choose your AI engine:
+   - **Cloud Mode (fastest start)**: Pick a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI), paste your own API key and model ID, and start chatting immediately.
+   - **InPhone Mode (100% offline on Android)**: Switch the AI engine to **InPhone**, download a curated LiteRT-LM model (such as `LFM2.5-1.2B-Instruct` or `Gemma 3 1B IT`), and run completely offline — including from the Dynamic Island.
+   - **Mac Local Mode (private on your Mac)**: Complete [Section 3 (Mac Setup)](#3-mac-setup-local-backend--desktop-app) below, then scan the QR code from **Eno Server**.
+5. **Optional — Dynamic Island Default Assistant, Home Widgets & Wellbeing Space**:
+   - **Default Assistant**: Go to Android **Settings → Apps → Default apps → Digital assistant app** → choose **ENO AI**. Long-press the Power button, swipe up from a bottom corner, or long-press Home from any screen to summon the non-blocking ENO Dynamic Island while continuing to use other apps.
+   - **Home Screen Widgets**: Long-press your home screen → **Widgets** → choose **ENO Mini (2×2)**, **ENO Companion (4×2)**, **ENO Wellbeing (4×3/4×4)**, or **Ask ENO AI**.
+   - **Wellbeing Space**: Open the top-right **ENO Space** folder → **Wellbeing** to connect your BLE fitness band (e.g., Mi Smart Band 6), Google Health Connect, or Xiaomi Cloud and inspect your Sleep Hypnogram, 24h Heart Rate Curve, and Walking Steps.
    - Full details in [docs/android.md](docs/android.md).
 
 ### Option B: Build the Android APK from source
