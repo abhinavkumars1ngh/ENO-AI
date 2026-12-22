@@ -55,7 +55,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
         private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
-        private const val CURRENT_HISTORY_SCHEMA = 3
+        private const val CURRENT_HISTORY_SCHEMA = 4
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -979,61 +979,134 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             var deepMin: Int = 0,
             var lightMin: Int = 0,
             var remMin: Int = 0,
+            var napMin: Int = 0,
             val hrs: MutableList<Int> = mutableListOf(),
         )
 
         val byDay = linkedMapOf<String, DayAgg>()
         val kindCounts = mutableMapOf<Int, Int>()
-        val todayBaseKinds = mutableMapOf<Int, Int>()
+
+        // Pass 1: Decode steps, HR, and collect minute-level sleep flags for contiguous session detection.
+        val sampleTimestamps = LongArray(sampleCount)
+        val sampleBaseKinds = IntArray(sampleCount)
+        var validCount = 0
 
         for (i in 0 until sampleCount) {
             val offset = i * bytesPerSample
             val kind = flat[offset].toInt() and 0xFF
             // On Mi Band 5/6, bit 7 (0x80) is a flag bit; bits 0..6 are the Huami activity/sleep category:
-            // 112 (0x70), 121 (0x79), 124 (0x7C) = Light Sleep
-            // 122 (0x7A) = Deep Sleep
-            // 123 (0x7B) = REM Sleep
+            // 112 (0x70) = Light Sleep, 122 (0x7A) = Deep Sleep, 123 (0x7B) = REM Sleep.
+            // 121 (0x79) / 124 (0x7C) = Awake / transition in bed (do NOT count as asleep!).
             val baseKind = kind and 0x7F
             val stp = flat[offset + 2].toInt() and 0xFF
             val hr = flat[offset + 3].toInt() and 0xFF
             val tsSec = startSec + i * 60L
-            // Never attribute future timestamps beyond now + 5 min
             if (tsSec > nowSec + 300L) break
+
+            sampleTimestamps[validCount] = tsSec
+            sampleBaseKinds[validCount] = baseKind
+            validCount++
 
             kindCounts[baseKind] = (kindCounts[baseKind] ?: 0) + 1
             val dt = Instant.ofEpochSecond(tsSec).atZone(zone).toLocalDateTime()
-            val isSleep = baseKind == 112 || baseKind == 121 || baseKind == 122 || baseKind == 123 || baseKind == 124
             val isNotWorn = baseKind == 0 || baseKind == 3 || baseKind == 6 || baseKind == 83 || baseKind == 99 || baseKind == 100 || baseKind == 115 || baseKind == 126 || baseKind == 127
 
-            val dayKey = if (isSleep && dt.hour >= 20) {
-                dt.toLocalDate().plusDays(1).toString()
-            } else {
-                dt.toLocalDate().toString()
-            }
-            if (dayKey == todayKey) {
-                todayBaseKinds[baseKind] = (todayBaseKinds[baseKind] ?: 0) + 1
-            }
+            val dayKey = dt.toLocalDate().toString()
             val agg = byDay.getOrPut(dayKey) { DayAgg() }
             if (!isNotWorn && stp in 1..250) {
                 agg.steps += stp
-            }
-            when (baseKind) {
-                122 -> agg.deepMin++
-                123 -> agg.remMin++
-                112, 121, 124 -> agg.lightMin++
             }
             if (hr in 30..220) {
                 agg.hrs.add(hr)
             }
         }
 
+        // Pass 2: Detect real contiguous sleep sessions (>= 20 asleep minutes, bridging <= 5 min awake gaps).
+        // Separates main overnight sleep (matching the band's screen) from daytime naps!
+        data class SleepSession(
+            val wakeDayKey: String,
+            val lightMin: Int,
+            val deepMin: Int,
+            val remMin: Int,
+            val startHour: Int,
+            val wakeHour: Int,
+        ) {
+            val totalMin: Int get() = lightMin + deepMin + remMin
+        }
+
+        val sessionsByDay = mutableMapOf<String, MutableList<SleepSession>>()
+        var inSession = false
+        var sessStartIdx = 0
+        var sessLastSleepIdx = 0
+        var gapCount = 0
+        var sLight = 0
+        var sDeep = 0
+        var sRem = 0
+
+        fun flushSession() {
+            val total = sLight + sDeep + sRem
+            if (inSession && total >= 20) {
+                val startDt = Instant.ofEpochSecond(sampleTimestamps[sessStartIdx]).atZone(zone).toLocalDateTime()
+                val wakeDt = Instant.ofEpochSecond(sampleTimestamps[sessLastSleepIdx]).atZone(zone).toLocalDateTime()
+                val wakeDayKey = wakeDt.toLocalDate().toString()
+                sessionsByDay.getOrPut(wakeDayKey) { mutableListOf() }.add(
+                    SleepSession(
+                        wakeDayKey = wakeDayKey,
+                        lightMin = sLight,
+                        deepMin = sDeep,
+                        remMin = sRem,
+                        startHour = startDt.hour,
+                        wakeHour = wakeDt.hour,
+                    )
+                )
+            }
+            inSession = false
+            gapCount = 0
+            sLight = 0
+            sDeep = 0
+            sRem = 0
+        }
+
+        for (i in 0 until validCount) {
+            val bk = sampleBaseKinds[i]
+            val isAsleep = bk == 112 || bk == 122 || bk == 123
+            if (isAsleep) {
+                if (!inSession) {
+                    inSession = true
+                    sessStartIdx = i
+                }
+                sessLastSleepIdx = i
+                gapCount = 0
+                when (bk) {
+                    122 -> sDeep++
+                    123 -> sRem++
+                    112 -> sLight++
+                }
+            } else if (inSession) {
+                gapCount++
+                // End session after > 5 consecutive non-sleep minutes
+                if (gapCount > 5) {
+                    flushSession()
+                }
+            }
+        }
+        flushSession()
+
+        for ((dayKey, sessions) in sessionsByDay) {
+            val agg = byDay.getOrPut(dayKey) { DayAgg() }
+            // Main overnight sleep = longest session (matches the wrist band display)
+            val main = sessions.maxByOrNull { it.totalMin } ?: continue
+            agg.deepMin = main.deepMin
+            agg.lightMin = main.lightMin
+            agg.remMin = main.remMin
+            agg.napMin = sessions.filter { it !== main }.sumOf { it.totalMin }
+        }
+
         val topKinds = kindCounts.entries.sortedByDescending { it.value }.take(8)
-            .joinToString(", ") { "${it.key}:${it.value}" }
-        val todayKindsStr = todayBaseKinds.entries.sortedByDescending { it.value }.take(8)
             .joinToString(", ") { "${it.key}:${it.value}" }
         Log.d(
             TAG,
-            "Decoded $sampleCount samples (${bytesPerSample}B/sample, expected=$historyExpectedSamples) across ${byDay.size} days. Top baseKinds=[$topKinds] Today=[$todayKindsStr]"
+            "Decoded $validCount samples (${bytesPerSample}B/sample, expected=$historyExpectedSamples) across ${byDay.size} days. Top baseKinds=[$topKinds]"
         )
 
         // Replace stored days cleanly (no double-counting!) and keep TODAY's steps authoritative from live 00000007
@@ -1054,6 +1127,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 put("deepMin", agg.deepMin)
                 put("lightMin", agg.lightMin)
                 put("remMin", agg.remMin)
+                put("napMin", agg.napMin)
                 if (agg.hrs.isNotEmpty()) {
                     put("heartRateMin", agg.hrs.min())
                     put("heartRateMax", agg.hrs.max())
@@ -1063,7 +1137,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             existingRoot.put(dayKey, obj)
             Log.d(
                 TAG,
-                "BLE Day $dayKey: steps=$authoritativeSteps sleep=${sleepTotal}m (D:${agg.deepMin}/L:${agg.lightMin}/R:${agg.remMin}) hrs=${agg.hrs.size}"
+                "BLE Day $dayKey: steps=$authoritativeSteps mainSleep=${sleepTotal}m (D:${agg.deepMin}/L:${agg.lightMin}/R:${agg.remMin}) nap=${agg.napMin}m hrs=${agg.hrs.size}"
             )
         }
 
@@ -1121,10 +1195,12 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             val d = obj.optInt("deepMin", 0)
             val l = obj.optInt("lightMin", 0)
             val r = obj.optInt("remMin", 0)
+            val nap = obj.optInt("napMin", 0)
             val parts = mutableListOf<String>()
             if (d > 0) parts.add("Deep ${d}m")
             if (l > 0) parts.add("Light ${l}m")
             if (r > 0) parts.add("REM ${r}m")
+            if (nap > 0) parts.add("+Nap ${nap / 60}h ${nap % 60}m")
             sleepDetailToday = if (parts.isNotEmpty()) parts.joinToString(" · ") else "BLE Band"
         }
         if (heartRateAvg == null && obj.has("heartRateAvg")) {
