@@ -1371,6 +1371,9 @@ class EnoAndroidTools(private val activity: Activity) {
 
         if (allowBle && bleConnected) {
             val bHr = bleSnap["heartRateBpm"] as? Int
+            val bHrMin = bleSnap["heartRateMin"] as? Int
+            val bHrMax = bleSnap["heartRateMax"] as? Int
+            val bHrAvg = bleSnap["heartRateAvg"] as? Int
             val bSteps = (bleSnap["steps"] as? Int) ?: 0
             val bCal = (bleSnap["calories"] as? Int) ?: 0
             val bDist = (bleSnap["distanceKm"] as? Number)?.toDouble() ?: 0.0
@@ -1378,6 +1381,9 @@ class EnoAndroidTools(private val activity: Activity) {
                 hrBpm = bHr
                 hrAt = "BLE Live · ${(bleSnap["heartRateAt"] as? String) ?: "now"}"
             }
+            if (bHrMin != null) hrMin = bHrMin
+            if (bHrMax != null) hrMax = bHrMax
+            if (bHrAvg != null) hrAvg = bHrAvg
             if (bSteps > steps) steps = bSteps
             if (bCal > activeCal) activeCal = bCal
             if (bDist > distanceKm) distanceKm = bDist

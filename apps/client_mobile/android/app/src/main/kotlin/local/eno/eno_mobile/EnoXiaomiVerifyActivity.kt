@@ -122,7 +122,9 @@ class EnoXiaomiVerifyActivity : Activity() {
                     val hasHlthServiceToken = hlth.contains("serviceToken=") ||
                         stsHlth.contains("serviceToken=") ||
                         sgHlth.contains("serviceToken=")
-                    val onAuthPage = u.contains("/identity/auth") || u.contains("/identity/list")
+                    val onAuthPage = u.contains("/identity/auth") ||
+                        u.contains("/identity/list") ||
+                        u.contains("/identity/verify")
                     Log.d(
                         TAG,
                         "2FA WebView finished url=${u.substringBefore("?")} onAuthPage=$onAuthPage hasHlthServiceToken=$hasHlthServiceToken"

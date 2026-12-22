@@ -322,10 +322,11 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   List<Map<String, dynamic>> _bleDevices = const [];
   final TextEditingController _bleAuthKeyCtrl = TextEditingController();
   bool _showBleKeyField = false;
+  Timer? _bleLiveTimer;
 
   // Xiaomi Cloud state
   bool _xiaomiBusy = false;
-  String _xiaomiRegion = 'sg';
+  String _xiaomiRegion = 'in';
   String _xiaomiMessage = '';
   String _xiaomiVerifyUrl = '';
   bool _xiaomiTokenMode = false;
@@ -339,10 +340,45 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
   void initState() {
     super.initState();
     unawaited(_load());
+    if (widget.loaderOverride == null) {
+      _bleLiveTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (!mounted || _bleData['connected'] != true) return;
+        unawaited(_pollBleLive());
+      });
+    }
+  }
+
+  Future<void> _pollBleLive() async {
+    try {
+      final snap = await _androidToolsChannel.invokeMapMethod<String, dynamic>(
+        'bleGetStatus',
+      );
+      if (!mounted || snap == null) return;
+      final bpm = snap['heartRateBpm'] as int?;
+      final hrAt = snap['heartRateAt'] as String?;
+      final hrMin = snap['heartRateMin'] as int?;
+      final hrMax = snap['heartRateMax'] as int?;
+      final hrAvg = snap['heartRateAvg'] as int?;
+      final selected = (_data['selectedHealthSource'] as String?) ?? '';
+      final allowBle = selected.isEmpty || selected == 'eno:ble';
+      setState(() {
+        final next = Map<String, dynamic>.from(_data);
+        next['ble'] = snap;
+        if (allowBle && bpm != null) {
+          next['heartRateBpm'] = bpm;
+          next['heartRateAt'] = 'BLE Live · ${hrAt ?? 'now'}';
+          if (hrMin != null) next['heartRateMin'] = hrMin;
+          if (hrMax != null) next['heartRateMax'] = hrMax;
+          if (hrAvg != null) next['heartRateAvg'] = hrAvg;
+        }
+        _data = next;
+      });
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _bleLiveTimer?.cancel();
     _bleAuthKeyCtrl.dispose();
     _xiaomiUserCtrl.dispose();
     _xiaomiPassCtrl.dispose();
@@ -1756,7 +1792,8 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                     border: OutlineInputBorder(),
                   ),
                   items: const [
-                    DropdownMenuItem(value: 'sg', child: Text('India / Singapore (sg)')),
+                    DropdownMenuItem(value: 'in', child: Text('India (in)')),
+                    DropdownMenuItem(value: 'sg', child: Text('Singapore / Asia (sg)')),
                     DropdownMenuItem(value: 'de', child: Text('Europe (de)')),
                     DropdownMenuItem(value: 'us', child: Text('United States / Global (us)')),
                     DropdownMenuItem(value: 'ru', child: Text('Russia (ru)')),

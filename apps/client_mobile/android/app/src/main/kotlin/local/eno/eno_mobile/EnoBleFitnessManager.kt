@@ -82,6 +82,10 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var heartRateBpm: Int? = null
     @Volatile private var heartRateAt: String? = null
     @Volatile private var heartRateTsMs: Long = 0L
+    @Volatile private var heartRateMin: Int? = null
+    @Volatile private var heartRateMax: Int? = null
+    @Volatile private var heartRateAvg: Int? = null
+    private val hrSamplesToday = java.util.concurrent.CopyOnWriteArrayList<Int>()
     @Volatile private var batteryPct: Int? = null
     @Volatile private var steps: Int? = null
     @Volatile private var distanceMeters: Int? = null
@@ -632,8 +636,13 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 if (bpm in 25..240) {
                     heartRateBpm = bpm
                     heartRateTsMs = System.currentTimeMillis()
-                    heartRateAt = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(heartRateTsMs))
-                    Log.d(TAG, "Live BLE HR: $bpm bpm")
+                    heartRateAt = SimpleDateFormat("h:mm:ss a", Locale.getDefault()).format(Date(heartRateTsMs))
+                    hrSamplesToday.add(bpm)
+                    if (hrSamplesToday.size > 500) hrSamplesToday.removeAt(0)
+                    heartRateMin = hrSamplesToday.minOrNull()
+                    heartRateMax = hrSamplesToday.maxOrNull()
+                    heartRateAvg = hrSamplesToday.average().toInt()
+                    Log.d(TAG, "Live BLE HR: $bpm bpm (min=$heartRateMin max=$heartRateMax avg=$heartRateAvg)")
                 }
             }
             UUID_BATTERY_LEVEL -> {
@@ -678,6 +687,9 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             "hasAuthKey" to authKeyHex.isNotBlank(),
             "heartRateBpm" to if (freshHr) heartRateBpm else null,
             "heartRateAt" to if (freshHr) heartRateAt else null,
+            "heartRateMin" to heartRateMin,
+            "heartRateMax" to heartRateMax,
+            "heartRateAvg" to heartRateAvg,
             "batteryPct" to batteryPct,
             "steps" to steps,
             "distanceKm" to distanceMeters?.let { (it / 100.0).toInt() / 10.0 },

@@ -391,6 +391,7 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
         val sleepStartSec = startOfDaySec - 12L * 3600L
 
         val baseHost = regionHost(region)
+        Log.d(TAG, "Xiaomi syncToday host=$baseHost region=$region uid=$userId")
         var steps = prefs.getInt("steps", 0)
         var activeCalories = prefs.getInt("active_calories", 0)
         var distanceMeters = (prefs.getFloat("distance_km", 0f) * 1000f).toInt()
@@ -426,15 +427,17 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                     serviceToken = serviceToken,
                     ssecurity = ssecurity,
                 )
+                Log.d(TAG, "Xiaomi sync ($key) host=$baseHost resp=${resp.take(260)}")
                 val root = JSONObject(resp)
                 val code = root.optInt("code", -1)
                 if (code != 0) {
                     val msg = root.optString("message", "code $code")
-                    if (lastError.isEmpty()) lastError = "Xiaomi Cloud ($key): $msg"
+                    if (lastError.isEmpty()) lastError = "Xiaomi Cloud ($key, $region): $msg"
                     continue
                 }
                 val resultObj = root.optJSONObject("result") ?: continue
                 val list = resultObj.optJSONArray("data_list") ?: JSONArray()
+                Log.d(TAG, "Xiaomi sync ($key) data_list.length=${list.length()}")
                 syncedAny = true
 
                 when (key) {
@@ -604,21 +607,28 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
 
     fun disconnect() {
         prefs.edit().clear().apply()
+        lastAuthCookies = emptyMap()
+        try {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.CookieManager.getInstance().flush()
+        } catch (_: Throwable) {}
     }
 
     private fun normalizeRegion(r: String): String {
         return when (r.trim().lowercase(Locale.ROOT)) {
-            "in", "sg", "i2" -> "sg"
+            "in", "i2" -> "in"
+            "sg" -> "sg"
             "us" -> "us"
             "de", "eu" -> "de"
             "ru" -> "ru"
             "cn" -> "cn"
-            else -> "sg"
+            else -> "in"
         }
     }
 
     private fun regionHost(region: String): String {
         return when (normalizeRegion(region)) {
+            "in" -> "https://in.hlth.io.mi.com"
             "cn" -> "https://hlth.io.mi.com"
             "us" -> "https://us.hlth.io.mi.com"
             "de" -> "https://de.hlth.io.mi.com"
