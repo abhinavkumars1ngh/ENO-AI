@@ -994,16 +994,7 @@ class EnoAndroidTools(private val activity: Activity) {
             val sleepJob = async {
                 if (granted.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))) {
                     try {
-                        val sleepAgg = client.aggregate(
-                            AggregateRequest(
-                                metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
-                                timeRangeFilter = TimeRangeFilter.between(last36h, now),
-                                dataOriginFilter = originFilter,
-                            )
-                        )
-                        sleepMinutes = sleepAgg[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()?.toInt() ?: 0
-                        sleepAgg.dataOrigins.forEach { recordOrigin(it.packageName) }
-
+                        val todayDate = LocalDate.now(zone)
                         val sleeps = client.readRecords(
                             ReadRecordsRequest(
                                 recordType = SleepSessionRecord::class,
@@ -1012,12 +1003,14 @@ class EnoAndroidTools(private val activity: Activity) {
                                 ascendingOrder = false,
                                 pageSize = 10,
                             )
-                        ).records
+                        ).records.filter { it.endTime.atZone(zone).toLocalDate() == todayDate }
                         for (s in sleeps) recordOrigin(s.metadata.dataOrigin.packageName)
                         val latestSleep = sleeps.firstOrNull()
-                        if (sleepMinutes <= 0 && latestSleep != null) {
+                        if (latestSleep != null) {
                             sleepMinutes = Duration.between(latestSleep.startTime, latestSleep.endTime)
                                 .toMinutes().coerceAtLeast(0L).toInt()
+                        } else {
+                            sleepMinutes = 0
                         }
                         if (latestSleep != null && latestSleep.stages.isNotEmpty()) {
                             var deepMin = 0L

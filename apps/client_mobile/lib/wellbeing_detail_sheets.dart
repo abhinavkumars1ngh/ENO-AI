@@ -132,14 +132,12 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
     final dayKey = _isoDate(selectedDate);
     final dayData = _days[dayKey] ?? const <String, dynamic>{};
 
-    final isToday = _selectedIdx == _dates.length - 1;
-    final sleepMin = (dayData['sleepMinutes'] as int?) ??
-        (isToday ? ((widget.summary['sleepMinutes'] as int?) ?? 0) : 0);
+    final sleepMin = (dayData['sleepMinutes'] as int?) ?? 0;
     final deepMin = (dayData['deepMin'] as int?) ?? 0;
     final lightMin = (dayData['lightMin'] as int?) ?? 0;
     final remMin = (dayData['remMin'] as int?) ?? 0;
     final awakeMin = (dayData['awakeMin'] as int?) ?? 0;
-    final timeInBedMin = (dayData['timeInBedMin'] as int?) ?? (sleepMin + awakeMin);
+    final timeInBedMin = (dayData['timeInBedMin'] as int?) ?? (sleepMin > 0 ? (sleepMin + awakeMin) : 0);
     final efficiency = (dayData['sleepEfficiency'] as int?) ??
         (timeInBedMin > 0 ? ((sleepMin * 100) / timeInBedMin).round() : 0);
     final score = (dayData['sleepScore'] as int?) ??
@@ -291,7 +289,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                                       child: _statBlock(
                                         context,
                                         'Sleep Score',
-                                        sleepMin > 0 ? '$score ↗' : '—',
+                                        sleepMin > 0 ? '$score' : '—',
                                         valueColor: warmSand,
                                       ),
                                     ),
@@ -299,7 +297,7 @@ class _SleepDetailSheetState extends State<_SleepDetailSheet> {
                                       child: _statBlock(
                                         context,
                                         'Efficiency',
-                                        sleepMin > 0 ? '$efficiency% ↗' : '—',
+                                        sleepMin > 0 ? '$efficiency%' : '—',
                                         valueColor: warmSand,
                                       ),
                                     ),

@@ -56,7 +56,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         private const val PREFS = "eno_ble_fitness"
         private const val KEY_HISTORY_JSON = "ble_daily_history_json"
         private const val KEY_HISTORY_SCHEMA = "ble_history_schema_version"
-        private const val CURRENT_HISTORY_SCHEMA = 5
+        private const val CURRENT_HISTORY_SCHEMA = 6
 
         private val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val UUID_HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -1227,29 +1227,23 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
 
     private fun persistTodayLiveSnapshot() {
         try {
+            ensureCurrentDayRolledOver()
             val todayKey = LocalDate.now().toString()
             val root = runCatching {
                 JSONObject(prefs.getString(KEY_HISTORY_JSON, "{}") ?: "{}")
             }.getOrElse { JSONObject() }
-            val prev = root.optJSONObject(todayKey)
-            val obj = JSONObject().apply {
-                // Live 00000007 steps is always authoritative for today!
-                put("steps", if ((steps ?: 0) > 0) steps!! else (prev?.optInt("steps", 0) ?: 0))
-                put("sleepMinutes", maxOf(sleepMinutesToday, prev?.optInt("sleepMinutes", 0) ?: 0))
-                if (prev != null) {
-                    if (prev.has("deepMin")) put("deepMin", prev.optInt("deepMin"))
-                    if (prev.has("lightMin")) put("lightMin", prev.optInt("lightMin"))
-                    if (prev.has("remMin")) put("remMin", prev.optInt("remMin"))
-                }
-                if (heartRateAvg != null) {
-                    put("heartRateMin", heartRateMin ?: heartRateAvg)
-                    put("heartRateMax", heartRateMax ?: heartRateAvg)
-                    put("heartRateAvg", heartRateAvg)
-                } else if (prev != null && prev.has("heartRateAvg")) {
-                    put("heartRateMin", prev.optInt("heartRateMin"))
-                    put("heartRateMax", prev.optInt("heartRateMax"))
-                    put("heartRateAvg", prev.optInt("heartRateAvg"))
-                }
+            // Mutate the existing day JSON in place so we NEVER wipe sleepStages,
+            // sleepScore, sleepEfficiency, timeInBedMin, sleepStart, sleepWake, or hrHourly!
+            val obj = root.optJSONObject(todayKey) ?: JSONObject()
+            if ((steps ?: 0) > 0) {
+                obj.put("steps", steps!!)
+            } else if (!obj.has("steps")) {
+                obj.put("steps", 0)
+            }
+            if (heartRateAvg != null) {
+                obj.put("heartRateMin", heartRateMin ?: heartRateAvg)
+                obj.put("heartRateMax", heartRateMax ?: heartRateAvg)
+                obj.put("heartRateAvg", heartRateAvg)
             }
             root.put(todayKey, obj)
             prefs.edit().putString(KEY_HISTORY_JSON, root.toString()).apply()
