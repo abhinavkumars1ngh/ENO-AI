@@ -9,3 +9,8 @@
     void onDone();
     void onError(int, java.lang.String);
 }
+
+# Keep Room / WorkManager generated Database_Impl & Initializers intact under AGP 9 R8 full-mode.
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.work.** { *; }
+-keep class androidx.startup.** { *; }
