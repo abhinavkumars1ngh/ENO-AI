@@ -190,23 +190,36 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    /** Computes a safe top Y offset anchored neatly around the device's cutout. */
+    private fun isSplitTopShadeOem(): Boolean {
+        val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        return m.contains("oppo") || m.contains("oneplus") || m.contains("realme")
+    }
+
+    /** Computes a safe top Y offset anchored neatly around the device's cutout.
+     *  On Oppo / OnePlus / Realme (ColorOS), the system split Notification &
+     *  Quick Settings shade intercepts touches inside the status bar strip, so
+     *  we anchor just below the status bar where taps & drags work reliably. */
     private fun computeCutoutTopY(): Int {
+        var safeTop = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val insets = windowManager.currentWindowMetrics.windowInsets
                 val cutout = insets.displayCutout
+                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
+                safeTop = maxOf(cutout?.safeInsetTop ?: 0, statusTop)
+                if (isSplitTopShadeOem()) {
+                    return (if (safeTop > 0) safeTop else dp(38)) + dp(8)
+                }
                 if (cutout != null && cutout.safeInsetTop > 0) {
                     val top = (cutout.safeInsetTop - dp(34)) / 2
                     return top.coerceIn(dp(4), dp(14))
                 }
-                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
                 if (statusTop > 0) {
                     return ((statusTop - dp(34)) / 2).coerceIn(dp(4), dp(14))
                 }
             } catch (_: Throwable) {}
         }
-        return dp(8)
+        return if (isSplitTopShadeOem()) dp(46) else dp(8)
     }
 
     private fun repositionAroundCutout() {
@@ -365,13 +378,14 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             }
         }
 
-        // Tapping or dragging the status pill expands/collapses or moves smoothly
+        // Tapping or dragging anywhere on the pill header expands/collapses or moves smoothly
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
-        status.setOnTouchListener { _, event ->
+        val minDragY = if (isSplitTopShadeOem()) computeCutoutTopY() else dp(4)
+        val pillDragListener = View.OnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initX = lp.x
@@ -388,7 +402,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                         moved = true
                         userDraggedHorizontally = true
                         lp.x = initX + dx
-                        lp.y = (initY + dy).coerceIn(dp(4), resources.displayMetrics.heightPixels - dp(120))
+                        lp.y = (initY + dy).coerceIn(minDragY, resources.displayMetrics.heightPixels - dp(120))
                         try { windowManager.updateViewLayout(container, lp) } catch (_: Throwable) {}
                     }
                     true
@@ -402,6 +416,8 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                 else -> false
             }
         }
+        topRow.setOnTouchListener(pillDragListener)
+        status.setOnTouchListener(pillDragListener)
 
         if (!overlayAttached.compareAndSet(false, true)) {
             Log.d(TAG, "attachDynamicIslandOverlay: already attached, reusing single window")

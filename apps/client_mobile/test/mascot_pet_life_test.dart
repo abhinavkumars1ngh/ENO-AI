@@ -124,7 +124,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(tester.takeException(), isNull);
-    expect(find.text("ENO's Space"), findsOneWidget);
+    expect(find.text("ENO's Home"), findsOneWidget);
     expect(find.text('Fullness'), findsOneWidget);
     expect(find.text('Mood'), findsOneWidget);
     expect(find.text('Energy'), findsOneWidget);
@@ -151,6 +151,20 @@ void main() {
     await tester.tap(find.text('Toss!'));
     await tester.pump(const Duration(milliseconds: 60));
     expect(engine.petLife.totalTosses, greaterThan(0));
+
+    // Grab, lift, move, and release room props + food + ball
+    engine.startGrabObject('star_pillow', 0.5, 0.35);
+    expect(engine.petLife.starPillow.isDragging, isTrue);
+    engine.updateGrabObject('star_pillow', 0.65, 0.25);
+    expect(engine.petLife.starPillow.x, closeTo(0.65, 0.01));
+    engine.endGrabObject('star_pillow', releaseVx: 0.4, releaseVy: -0.6);
+    expect(engine.petLife.starPillow.isDragging, isFalse);
+
+    engine.startGrabObject('cushion', 0.4, 0.5);
+    expect(engine.petLife.cushion.isDragging, isTrue);
+    engine.endGrabObject('cushion');
+    expect(engine.petLife.cushion.isDragging, isFalse);
+
     expect(tester.takeException(), isNull);
   });
 }

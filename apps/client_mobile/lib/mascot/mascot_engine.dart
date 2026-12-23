@@ -335,6 +335,72 @@ class MascotEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleLamp() {
+    petLife.lampOn = !petLife.lampOn;
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.selectionClick());
+    _showBubble(
+      petLife.lampOn ? 'Cozy warm light is back on!' : 'Nice and dim... super relaxing.',
+      durationMs: 3200,
+    );
+    notifyListeners();
+  }
+
+  /// Starts grabbing & lifting an interactive room object ('food', 'ball', 'cushion', 'star_pillow').
+  void startGrabObject(String id, double nx, double ny) {
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    switch (id) {
+      case 'food':
+        petLife.activeFood?.startDrag(nx, ny);
+      case 'ball':
+        petLife.activeBall?.startDrag(nx, ny);
+      case 'cushion':
+        petLife.cushion.startDrag(nx, ny);
+      case 'star_pillow':
+        petLife.starPillow.startDrag(nx, ny);
+    }
+    notifyListeners();
+  }
+
+  void updateGrabObject(String id, double nx, double ny) {
+    switch (id) {
+      case 'food':
+        petLife.activeFood?.updateDrag(nx, ny);
+        // ENO gazes excitedly at food you dangle in the air!
+        _gazeX = ((nx - physics.x) * 2.5).clamp(-1.0, 1.0);
+        _gazeY = ((ny - physics.y) * 2.5).clamp(-1.0, 1.0);
+        physics.facingRight = nx >= physics.x;
+      case 'ball':
+        petLife.activeBall?.updateDrag(nx, ny);
+        _gazeX = ((nx - physics.x) * 2.5).clamp(-1.0, 1.0);
+        _gazeY = ((ny - physics.y) * 2.5).clamp(-1.0, 1.0);
+        physics.facingRight = nx >= physics.x;
+      case 'cushion':
+        petLife.cushion.updateDrag(nx, ny);
+      case 'star_pillow':
+        petLife.starPillow.updateDrag(nx, ny);
+    }
+    notifyListeners();
+  }
+
+  void endGrabObject(
+    String id, {
+    double releaseVx = 0.0,
+    double releaseVy = 0.0,
+  }) {
+    switch (id) {
+      case 'food':
+        petLife.activeFood?.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+      case 'ball':
+        petLife.activeBall?.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+      case 'cushion':
+        petLife.cushion.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+      case 'star_pillow':
+        petLife.starPillow.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+    }
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+    notifyListeners();
+  }
+
   void setPersona(String persona) {
     _persona = persona;
   }
@@ -636,6 +702,8 @@ class MascotEngine extends ChangeNotifier {
     if (!_settings.enabled) return;
     _walkTargetX = null;
     physics.startDrag(nx, ny);
+    physics.triggerSquashPulse(sx: 0.90, sy: 1.14);
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
     _handleTransitionAndEvent(
       targetState: MascotState.surprised,
       durationMs: null,
@@ -656,6 +724,15 @@ class MascotEngine extends ChangeNotifier {
   void endDrag({double releaseVx = 0.0, double releaseVy = 0.0}) {
     if (!_settings.enabled) return;
     physics.endDrag(releaseVx: releaseVx, releaseVy: releaseVy);
+    if (releaseVy < -0.55) {
+      petLife.emitBurst(
+        kind: SpaceParticleKind.star,
+        x: physics.x,
+        y: physics.y,
+        count: 6,
+        color: const Color(0xFFE5B84E),
+      );
+    }
     _handleTransitionAndEvent(
       targetState: MascotState.falling,
       durationMs: 900,
@@ -1047,9 +1124,10 @@ class MascotEngine extends ChangeNotifier {
       isSleeping: state == MascotState.sleeping,
     );
 
-    // Check if ENO reached dropped food to munch it!
+    // Check if ENO reached dropped food to munch it (only when not held in hand)!
     final food = petLife.activeFood;
     if (food != null &&
+        !food.isDragging &&
         (physics.x - food.x).abs() < 0.11 &&
         (physics.y - food.y).abs() < 0.14) {
       final finished = petLife.takeBite(physics.x, physics.y);

@@ -90,11 +90,21 @@ class EnoAssistActivity : FlutterActivity() {
         EnoFloatingOverlayService.setSuppressed(false)
     }
 
+    private fun isSplitTopShadeOem(): Boolean {
+        val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        return m.contains("oppo") || m.contains("oneplus") || m.contains("realme")
+    }
+
     private fun computeCutoutTopY(compact: Boolean): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val insets = windowManager.currentWindowMetrics.windowInsets
                 val cutout = insets.displayCutout
+                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
+                val safeTop = maxOf(cutout?.safeInsetTop ?: 0, statusTop)
+                if (isSplitTopShadeOem()) {
+                    return (if (safeTop > 0) safeTop else dp(38f)) + dp(8f)
+                }
                 if (cutout != null && cutout.safeInsetTop > 0) {
                     return if (compact) {
                         ((cutout.safeInsetTop - dp(38f)) / 2).coerceIn(dp(4f), dp(14f))
@@ -102,13 +112,12 @@ class EnoAssistActivity : FlutterActivity() {
                         ((cutout.safeInsetTop - dp(36f)) / 2).coerceIn(dp(4f), dp(12f))
                     }
                 }
-                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
                 if (statusTop > 0) {
                     return ((statusTop - dp(36f)) / 2).coerceIn(dp(4f), dp(12f))
                 }
             } catch (_: Throwable) {}
         }
-        return dp(6f)
+        return if (isSplitTopShadeOem()) dp(46f) else dp(6f)
     }
 
     private fun applyWindowBounds(

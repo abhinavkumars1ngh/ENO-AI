@@ -136,9 +136,32 @@ class SpaceFoodItem {
   double vy;
   int bitesRemaining = 3;
   double eatCooldownSec = 0.0;
+  bool isDragging = false;
+
+  void startDrag(double nx, double ny) {
+    isDragging = true;
+    vx = 0.0;
+    vy = 0.0;
+    x = nx.clamp(0.08, 0.92);
+    y = ny.clamp(0.10, 0.88);
+  }
+
+  void updateDrag(double nx, double ny) {
+    if (!isDragging) return;
+    x = nx.clamp(0.08, 0.92);
+    y = ny.clamp(0.10, 0.88);
+  }
+
+  void endDrag({double releaseVx = 0.0, double releaseVy = 0.0}) {
+    if (!isDragging) return;
+    isDragging = false;
+    vx = releaseVx.clamp(-1.5, 1.5);
+    vy = releaseVy.clamp(-1.6, 1.5);
+  }
 
   void step(double dt) {
     if (eatCooldownSec > 0) eatCooldownSec = math.max(0.0, eatCooldownSec - dt);
+    if (isDragging) return;
     vy += 2.2 * dt;
     x += vx * dt;
     y += vy * dt;
@@ -172,13 +195,39 @@ class SpaceBall {
   double vy;
   double spinRad = 0.0;
   int bounces = 0;
+  bool isDragging = false;
+
+  void startDrag(double nx, double ny) {
+    isDragging = true;
+    vx = 0.0;
+    vy = 0.0;
+    x = nx.clamp(0.08, 0.92);
+    y = ny.clamp(0.10, 0.88);
+  }
+
+  void updateDrag(double nx, double ny) {
+    if (!isDragging) return;
+    final dx = nx.clamp(0.08, 0.92) - x;
+    spinRad += dx * 8.0;
+    x = nx.clamp(0.08, 0.92);
+    y = ny.clamp(0.10, 0.88);
+  }
+
+  void endDrag({double releaseVx = 0.0, double releaseVy = 0.0}) {
+    if (!isDragging) return;
+    isDragging = false;
+    vx = releaseVx.clamp(-1.8, 1.8);
+    vy = releaseVy.clamp(-1.9, 1.8);
+  }
 
   void kick(double ix, double iy) {
+    if (isDragging) return;
     vx = (vx + ix).clamp(-1.6, 1.6);
     vy = (vy + iy).clamp(-1.8, 1.8);
   }
 
   bool step(double dt, {double tiltX = 0.0}) {
+    if (isDragging) return false;
     var bounced = false;
     vx += tiltX * 1.15 * dt;
     vy += 2.35 * dt;
@@ -209,6 +258,87 @@ class SpaceBall {
       } else {
         vy = 0.0;
         vx *= 0.92;
+      }
+    }
+    return bounced;
+  }
+}
+
+/// A grabbable, liftable, tossable cozy room prop (e.g., Cushion, Star Pillow).
+class SpaceProp {
+  SpaceProp({
+    required this.id,
+    required this.x,
+    required this.y,
+    this.restitution = 0.42,
+    this.floorY = 0.88,
+  });
+
+  final String id;
+  double x;
+  double y;
+  double vx = 0.0;
+  double vy = 0.0;
+  double tiltRad = 0.0;
+  final double restitution;
+  final double floorY;
+  bool isDragging = false;
+
+  void startDrag(double nx, double ny) {
+    isDragging = true;
+    vx = 0.0;
+    vy = 0.0;
+    x = nx.clamp(0.10, 0.90);
+    y = ny.clamp(0.12, floorY);
+  }
+
+  void updateDrag(double nx, double ny) {
+    if (!isDragging) return;
+    final nextX = nx.clamp(0.10, 0.90);
+    final dx = nextX - x;
+    tiltRad = (dx * 6.5).clamp(-0.35, 0.35);
+    x = nextX;
+    y = ny.clamp(0.12, floorY);
+  }
+
+  void endDrag({double releaseVx = 0.0, double releaseVy = 0.0}) {
+    if (!isDragging) return;
+    isDragging = false;
+    vx = releaseVx.clamp(-1.6, 1.6);
+    vy = releaseVy.clamp(-1.7, 1.6);
+  }
+
+  bool step(double dt, {double tiltX = 0.0}) {
+    if (isDragging) return false;
+    var bounced = false;
+    vx += tiltX * 0.45 * dt;
+    vy += 2.35 * dt;
+    vx *= math.pow(0.96, dt * 60.0).toDouble();
+    x += vx * dt;
+    y += vy * dt;
+    tiltRad *= math.pow(0.88, dt * 60.0).toDouble();
+
+    if (x < 0.10) {
+      x = 0.10;
+      vx = vx.abs() * restitution;
+      bounced = true;
+    } else if (x > 0.90) {
+      x = 0.90;
+      vx = -vx.abs() * restitution;
+      bounced = true;
+    }
+    if (y < 0.10) {
+      y = 0.10;
+      vy = vy.abs() * restitution;
+      bounced = true;
+    } else if (y > floorY) {
+      y = floorY;
+      if (vy > 0.32) {
+        vy = -vy * restitution;
+        bounced = true;
+      } else {
+        vy = 0.0;
+        vx *= 0.80;
       }
     }
     return bounced;
@@ -273,6 +403,21 @@ class MascotPetLife {
   final List<SpaceParticle> particles = [];
   SpaceFoodItem? activeFood;
   SpaceBall? activeBall;
+  final SpaceProp cushion = SpaceProp(
+    id: 'cushion',
+    x: 0.22,
+    y: 0.89,
+    restitution: 0.25,
+    floorY: 0.89,
+  );
+  final SpaceProp starPillow = SpaceProp(
+    id: 'star_pillow',
+    x: 0.78,
+    y: 0.88,
+    restitution: 0.50,
+    floorY: 0.88,
+  );
+  bool lampOn = true;
   final math.Random _rng = math.Random();
 
   double get fullness => _fullness;
@@ -459,6 +604,24 @@ class MascotPetLife {
           color: const Color(0xFFD9C7B0),
         );
       }
+    }
+    if (cushion.step(dt, tiltX: tiltX)) {
+      emitBurst(
+        kind: SpaceParticleKind.dust,
+        x: cushion.x,
+        y: cushion.y,
+        count: 3,
+        color: const Color(0xFFD9C7B0),
+      );
+    }
+    if (starPillow.step(dt, tiltX: tiltX)) {
+      emitBurst(
+        kind: SpaceParticleKind.sparkle,
+        x: starPillow.x,
+        y: starPillow.y,
+        count: 3,
+        color: const Color(0xFFE5B84E),
+      );
     }
     for (final p in particles) {
       p.step(dt);
