@@ -17,6 +17,9 @@ class MotionUpdate {
     this.shakeTriggered = false,
     this.joltTriggered = false,
     this.rotatedTriggered = false,
+    this.tossUpTriggered = false,
+    this.tossIntensity = 0.0,
+    this.gyroPitchRate = 0.0,
   });
 
   final MotionClassification classification;
@@ -32,6 +35,9 @@ class MotionUpdate {
   final bool shakeTriggered;
   final bool joltTriggered;
   final bool rotatedTriggered;
+  final bool tossUpTriggered;
+  final double tossIntensity;
+  final double gyroPitchRate;
 }
 
 /// On-device sensor fusion and motion classifier.
@@ -43,10 +49,12 @@ class MascotMotionClassifier {
   MascotMotionClassifier({
     this.shakeCooldownMs = 2200,
     this.joltCooldownMs = 1400,
+    this.tossCooldownMs = 950,
   });
 
   final int shakeCooldownMs;
   final int joltCooldownMs;
+  final int tossCooldownMs;
 
   double _gravX = 0.0;
   double _gravY = 9.81;
@@ -56,6 +64,7 @@ class MascotMotionClassifier {
   int _lastOrientation = 0;
   int _lastShakeMs = -100000;
   int _lastJoltMs = -100000;
+  int _lastTossMs = -100000;
 
   // Rolling peak timestamps + signs for deliberate shake verification.
   final List<({int ts, int sign, double mag})> _shakePeaks = [];
@@ -182,8 +191,34 @@ class MascotMotionClassifier {
       }
     }
 
+    // 5b. Upward toss detection using vertical linear acceleration + gyroscope pitch.
+    // Flicking the phone upward or pitching it briskly launches ENO into the air!
+    final (screenLinX, screenLinY) = _normalizeToScreen(
+      linX,
+      linY,
+      sample.orientationDegrees,
+    );
+    final gyroPitch = sample.hasGyroscope ? sample.gx : 0.0;
+    final verticalFlick = screenLinY.abs() >= (7.4 - clampedSens * 2.8) &&
+        screenLinY.abs() > screenLinX.abs() * 1.15;
+    final gyroUpFlick = sample.hasGyroscope &&
+        gyroPitch.abs() >= (4.6 - clampedSens * 1.6) &&
+        linMag >= 2.2;
+    var tossUpTriggered = false;
+    var tossIntensity = 0.0;
+    if (!shakeTriggered &&
+        (verticalFlick || gyroUpFlick) &&
+        sample.timestampMs - _lastTossMs >= tossCooldownMs) {
+      tossUpTriggered = true;
+      _lastTossMs = sample.timestampMs;
+      final accelPart = (screenLinY.abs() / 13.0).clamp(0.0, 1.0);
+      final gyroPart = (gyroPitch.abs() / 7.5).clamp(0.0, 1.0);
+      tossIntensity = math.max(accelPart, gyroPart).clamp(0.45, 1.0);
+    }
+
     // Sudden single jolt (strong acceleration or fast gyro snap without full shake).
     if (!shakeTriggered &&
+        !tossUpTriggered &&
         (linMag >= joltThreshold && linMag < shakeThreshold ||
             gyroMag >= (6.5 - clampedSens * 2.2)) &&
         sample.timestampMs - _lastJoltMs >= joltCooldownMs &&
@@ -248,6 +283,9 @@ class MascotMotionClassifier {
       shakeTriggered: shakeTriggered,
       joltTriggered: joltTriggered,
       rotatedTriggered: rotated,
+      tossUpTriggered: tossUpTriggered,
+      tossIntensity: tossIntensity,
+      gyroPitchRate: gyroPitch,
     );
   }
 

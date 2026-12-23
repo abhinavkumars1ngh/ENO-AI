@@ -130,7 +130,10 @@ class LivingEnoBear extends StatelessWidget {
         final lean = reduced
             ? 0.0
             : (eng.physics.leanRad + eng.headTiltRad).clamp(-0.36, 0.36);
-        final flipX = eng.physics.facingRight ? 1.0 : -1.0;
+        final spin = reduced ? 0.0 : eng.physics.spinRad;
+        final squashX = reduced ? 1.0 : eng.physics.squashX;
+        final squashY = reduced ? 1.0 : eng.physics.squashY;
+        final flipX = (eng.physics.facingRight ? 1.0 : -1.0) * squashX;
         final mouth = eng.mouthOpenness;
         final isSleeping = eng.state == MascotState.sleeping;
         final isWaking = eng.state == MascotState.waking;
@@ -157,8 +160,8 @@ class LivingEnoBear extends StatelessWidget {
                 0.0,
                 1.0,
               )
-              ..rotateZ(lean)
-              ..scaleByDouble(flipX, breathScaleY, 1.0, 1.0),
+              ..rotateZ(lean + spin)
+              ..scaleByDouble(flipX, breathScaleY * squashY, 1.0, 1.0),
             child: Stack(
               clipBehavior: Clip.none,
               children: [

@@ -8,6 +8,7 @@ import '../bear.dart';
 import '../eno_voice.dart';
 import 'mascot_dialogue.dart';
 import 'mascot_motion.dart';
+import 'mascot_pet_life.dart';
 import 'mascot_physics.dart';
 import 'mascot_state_machine.dart';
 import 'mascot_types.dart';
@@ -22,12 +23,14 @@ class MascotEngine extends ChangeNotifier {
   static const _sensorEventChannel = EventChannel('local.eno/mascot_sensors');
   static const _bridgeChannel = MethodChannel('local.eno/mascot_bridge');
   static const _settingsStorageKey = 'eno.mascot.settings.v1';
+  static const _petLifeStorageKey = 'eno.mascot.petlife.v1';
   static const _storage = FlutterSecureStorage();
 
   final MascotMotionClassifier motion = MascotMotionClassifier();
   final MascotPhysicsBody physics = MascotPhysicsBody();
   final MascotStateMachine stateMachine = MascotStateMachine();
   final MascotReactionEngine reactions = MascotReactionEngine();
+  final MascotPetLife petLife = MascotPetLife();
   final FlutterTts _localTts = FlutterTts();
 
   MascotSettings _settings = const MascotSettings();
@@ -51,6 +54,7 @@ class MascotEngine extends ChangeNotifier {
 
   bool _initialized = false;
   bool _appActive = true;
+  bool _spaceActive = false;
   bool _sensorStreamActive = false;
   bool _overlayActive = false;
   bool _userSpeaking = false;
@@ -106,6 +110,8 @@ class MascotEngine extends ChangeNotifier {
       final raw = await _storage.read(key: _settingsStorageKey);
       _settings = MascotSettings.decode(raw);
       physics.resetPosition(toX: _settings.homeX, toY: _settings.homeY);
+      final petRaw = await _storage.read(key: _petLifeStorageKey);
+      petLife.loadFromEncoded(petRaw);
     } catch (_) {}
 
     // Respect system Reduce Motion on iOS if enabled.
@@ -141,6 +147,190 @@ class MascotEngine extends ChangeNotifier {
       _lastTickMs = _nowMs;
       _startSimulationLoop();
       _syncSensorSubscription();
+    }
+    notifyListeners();
+  }
+
+  /// Marks whether ENO's Space interactive room is currently on screen.
+  /// When active, ENO's free-will thoughts, ball/food physics, and gyro toss
+  /// run at full responsiveness.
+  void setSpaceActive(bool active) {
+    if (_spaceActive == active) return;
+    _spaceActive = active;
+    if (active) {
+      petLife.applyElapsedTime(_nowMs, isSleeping: state == MascotState.sleeping);
+      _startSimulationLoop();
+      _syncSensorSubscription();
+    } else {
+      unawaited(_persistPetLife());
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persistPetLife() async {
+    try {
+      await _storage.write(key: _petLifeStorageKey, value: petLife.encode());
+    } catch (_) {}
+  }
+
+  /// Drops food into ENO's Space; ENO spots it, walks over, and eats it!
+  void feedBear(BearFood food, {double? dropX}) {
+    if (!_settings.enabled) return;
+    petLife.dropFood(food, x: dropX);
+    if (state == MascotState.sleeping) {
+      stateMachine.transitionTo(
+        MascotState.waking,
+        nowMs: _nowMs,
+        durationMs: 700,
+        nextOnExpiry: MascotState.walking,
+        force: true,
+      );
+    }
+    _walkTargetX = petLife.activeFood?.x;
+    if (!stateMachine.isAssistantBusy) {
+      stateMachine.transitionTo(
+        MascotState.walking,
+        nowMs: _nowMs,
+        durationMs: 4000,
+        nextOnExpiry: MascotState.idle,
+        force: true,
+      );
+    }
+    _showBubble('Ooh, ${food.label.toLowerCase()}! Coming right over!');
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.selectionClick());
+    unawaited(_persistPetLife());
+    notifyListeners();
+  }
+
+  /// Gives ENO a warm pat/pet with hearts, squash bounce, and affectionate line.
+  void patBear({double? normalizedX, double? normalizedY}) {
+    if (!_settings.enabled) return;
+    _interactionCount++;
+    _pettedUntilMs = _nowMs + 1900;
+    if (normalizedX != null) {
+      physics.facingRight = normalizedX >= physics.x;
+      _gazeX = ((normalizedX - 0.5) * 2.0).clamp(-1.0, 1.0);
+    }
+    if (normalizedY != null) {
+      _gazeY = ((normalizedY - 0.5) * 2.0).clamp(-1.0, 1.0);
+    }
+    physics.triggerSquashPulse(sx: 1.18, sy: 0.84);
+    final line = petLife.recordPat(physics.x, physics.y);
+    if (!stateMachine.isAssistantBusy) {
+      stateMachine.transitionTo(
+        MascotState.celebrating,
+        nowMs: _nowMs,
+        durationMs: 1300,
+        nextOnExpiry: MascotState.idle,
+      );
+    }
+    _showBubble(line);
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+    unawaited(_persistPetLife());
+    notifyListeners();
+  }
+
+  /// Launches ENO sky-high with stretch, spin, star particles, and joyful voice!
+  void tossBear({double strength = 0.85, double lateralBias = 0.0, bool speak = true}) {
+    if (!_settings.enabled) return;
+    _walkTargetX = null;
+    physics.launchToss(strength: strength, lateralBias: lateralBias);
+    final line = petLife.recordToss(physics.x, physics.y, intensity: strength);
+    if (!stateMachine.isAssistantBusy) {
+      stateMachine.transitionTo(
+        MascotState.celebrating,
+        nowMs: _nowMs,
+        durationMs: 1350,
+        nextOnExpiry: MascotState.recovering,
+        force: true,
+      );
+    }
+    _showBubble(line);
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    if (speak &&
+        _spaceActive &&
+        petLife.spaceVoiceEnabled &&
+        !_settings.isQuietAt(DateTime.now())) {
+      unawaited(_speakShortLocalReaction(line));
+    }
+    unawaited(_persistPetLife());
+    notifyListeners();
+  }
+
+  /// Spawns or bounces the interactive play ball in ENO's Space.
+  void playWithBall({double? fromX, double? fromY}) {
+    if (!_settings.enabled) return;
+    petLife.spawnOrKickBall(fromX: fromX, fromY: fromY);
+    _walkTargetX = petLife.activeBall?.x;
+    if (!stateMachine.isAssistantBusy) {
+      stateMachine.transitionTo(
+        MascotState.running,
+        nowMs: _nowMs,
+        durationMs: 2600,
+        nextOnExpiry: MascotState.idle,
+        force: true,
+      );
+    }
+    _showBubble('Got my eye on the ball!');
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+    unawaited(_persistPetLife());
+    notifyListeners();
+  }
+
+  /// Tucks ENO onto the cozy cushion for a nap or gently wakes it up.
+  void toggleNap() {
+    if (!_settings.enabled || stateMachine.isAssistantBusy) return;
+    if (state == MascotState.sleeping) {
+      stateMachine.transitionTo(
+        MascotState.waking,
+        nowMs: _nowMs,
+        durationMs: 1200,
+        nextOnExpiry: MascotState.idle,
+        force: true,
+      );
+      physics.triggerSquashPulse(sx: 0.90, sy: 1.12);
+      _showBubble('Mmm... good nap! What’s up?');
+    } else {
+      _walkTargetX = 0.22;
+      stateMachine.transitionTo(
+        MascotState.sleeping,
+        nowMs: _nowMs,
+        force: true,
+      );
+      petLife.emitBurst(
+        kind: SpaceParticleKind.zzz,
+        x: physics.x,
+        y: physics.y - 0.1,
+        count: 3,
+        color: const Color(0xFFE5B84E),
+      );
+      _showBubble('Curling up for a little snooze...');
+    }
+    if (_settings.hapticsEnabled) unawaited(HapticFeedback.selectionClick());
+    notifyListeners();
+  }
+
+  /// Toggles whether ENO speaks its spontaneous free-will thoughts aloud in Space.
+  void toggleSpaceVoice() {
+    petLife.setSpaceVoiceEnabled(!petLife.spaceVoiceEnabled);
+    unawaited(_persistPetLife());
+    notifyListeners();
+  }
+
+  /// Prompts ENO to share a spontaneous heartfelt thought right now.
+  void speakHeartNow() {
+    if (!_settings.enabled || stateMachine.isAssistantBusy) return;
+    final thought = petLife.nextSpontaneousThought(DateTime.now());
+    _showBubble(thought, durationMs: 5600);
+    petLife.emitBurst(
+      kind: SpaceParticleKind.sparkle,
+      x: physics.x,
+      y: physics.y - 0.08,
+      count: 4,
+      color: const Color(0xFFE5B84E),
+    );
+    if (petLife.spaceVoiceEnabled && !_settings.isQuietAt(DateTime.now())) {
+      unawaited(_speakShortLocalReaction(thought));
     }
     notifyListeners();
   }
@@ -229,6 +419,17 @@ class MascotEngine extends ChangeNotifier {
 
     if (_settings.reducedMotion) {
       notifyListeners();
+      return;
+    }
+
+    if (update.tossUpTriggered && _settings.shakeReactionsEnabled) {
+      tossBear(
+        strength: update.tossIntensity,
+        lateralBias: update.tiltX * 0.65,
+        speak: _spaceActive,
+      );
+      // Also bounce the play ball if it's in the room!
+      petLife.activeBall?.kick(update.tiltX * 0.7, -1.2 * update.tossIntensity);
       return;
     }
 
@@ -696,24 +897,94 @@ class MascotEngine extends ChangeNotifier {
       _stepFrame();
     });
 
-    // Gentle autonomous wandering in ENO's Space when idle.
-    _autonomousTimer = Timer.periodic(const Duration(seconds: 7), (_) {
-      if (!_settings.enabled ||
-          _settings.reducedMotion ||
-          stateMachine.isAssistantBusy ||
-          state != MascotState.idle ||
-          physics.isDragging) {
-        return;
-      }
-      final points = [0.22, 0.42, 0.58, 0.78];
-      _walkTargetX = points[math.Random().nextInt(points.length)];
-      stateMachine.transitionTo(
-        MascotState.walking,
-        nowMs: _nowMs,
-        durationMs: 2600,
-        nextOnExpiry: MascotState.sitting,
-      );
-    });
+    // Free-will autonomous brain inside ENO's Space (and gentle idle wandering elsewhere).
+    _autonomousTimer = Timer.periodic(
+      Duration(seconds: _spaceActive ? 5 : 7),
+      (_) {
+        if (!_settings.enabled ||
+            _settings.reducedMotion ||
+            stateMachine.isAssistantBusy ||
+            physics.isDragging ||
+            petLife.activeFood != null) {
+          return;
+        }
+        if (_spaceActive) {
+          final decision = petLife.decideNextFreeWill(
+            nowMs: _nowMs,
+            clock: DateTime.now(),
+            isSleeping: state == MascotState.sleeping,
+          );
+          switch (decision.action) {
+            case FreeWillAction.wander:
+              if (state == MascotState.idle || state == MascotState.sitting) {
+                _walkTargetX = decision.targetX;
+                stateMachine.transitionTo(
+                  MascotState.walking,
+                  nowMs: _nowMs,
+                  durationMs: 2600,
+                  nextOnExpiry: MascotState.sitting,
+                );
+              }
+            case FreeWillAction.chaseBall:
+              _walkTargetX = decision.targetX;
+              stateMachine.transitionTo(
+                MascotState.running,
+                nowMs: _nowMs,
+                durationMs: 2200,
+                nextOnExpiry: MascotState.idle,
+              );
+            case FreeWillAction.nap:
+              _walkTargetX = decision.targetX;
+              stateMachine.transitionTo(
+                MascotState.sleeping,
+                nowMs: _nowMs,
+                force: true,
+              );
+              if (decision.thought != null) {
+                _showBubble(decision.thought!, durationMs: 5200);
+              }
+            case FreeWillAction.speakHeart:
+              if (decision.thought != null) {
+                _showBubble(decision.thought!, durationMs: 5800);
+                petLife.emitBurst(
+                  kind: SpaceParticleKind.sparkle,
+                  x: physics.x,
+                  y: physics.y - 0.08,
+                  count: 4,
+                  color: const Color(0xFFE5B84E),
+                );
+                if (decision.shouldSpeak &&
+                    !_settings.isQuietAt(DateTime.now())) {
+                  unawaited(_speakShortLocalReaction(decision.thought!));
+                }
+              }
+            case FreeWillAction.stretch:
+            case FreeWillAction.none:
+              break;
+          }
+          if (state == MascotState.sleeping) {
+            petLife.emitBurst(
+              kind: SpaceParticleKind.zzz,
+              x: physics.x + 0.04,
+              y: physics.y - 0.10,
+              count: 1,
+              color: const Color(0xFFE5B84E),
+            );
+          }
+          notifyListeners();
+          return;
+        }
+        if (state != MascotState.idle) return;
+        final points = [0.22, 0.42, 0.58, 0.78];
+        _walkTargetX = points[math.Random().nextInt(points.length)];
+        stateMachine.transitionTo(
+          MascotState.walking,
+          nowMs: _nowMs,
+          durationMs: 2600,
+          nextOnExpiry: MascotState.sitting,
+        );
+      },
+    );
   }
 
   void _stepFrame() {
@@ -749,14 +1020,92 @@ class MascotEngine extends ChangeNotifier {
       _bubbleText = null;
     }
 
-    // 2. Step 2D physics.
+    // 2. Step 2D physics + pet life items/particles.
+    if (petLife.activeFood != null) {
+      _walkTargetX = petLife.activeFood!.x;
+    } else if (_spaceActive &&
+        petLife.activeBall != null &&
+        state == MascotState.running) {
+      _walkTargetX = petLife.activeBall!.x;
+    }
+
     final stepRes = physics.step(
       dtSeconds: dt,
       tiltX: _settings.sensorsActive ? _lastMotion.tiltX : 0.0,
       tiltY: _settings.sensorsActive ? _lastMotion.tiltY : 1.0,
       tiltPhysicsEnabled: _settings.tiltPhysicsEnabled && !_settings.reducedMotion,
-      walkTargetX: state == MascotState.walking ? _walkTargetX : null,
+      walkTargetX: (state == MascotState.walking ||
+              state == MascotState.running ||
+              petLife.activeFood != null)
+          ? _walkTargetX
+          : null,
     );
+
+    petLife.step(
+      dt,
+      tiltX: _settings.sensorsActive ? _lastMotion.tiltX : 0.0,
+      isSleeping: state == MascotState.sleeping,
+    );
+
+    // Check if ENO reached dropped food to munch it!
+    final food = petLife.activeFood;
+    if (food != null &&
+        (physics.x - food.x).abs() < 0.11 &&
+        (physics.y - food.y).abs() < 0.14) {
+      final finished = petLife.takeBite(physics.x, physics.y);
+      if (petLife.isChewing) {
+        physics.triggerSquashPulse(sx: 1.12, sy: 0.90);
+      }
+      if (finished != null) {
+        _walkTargetX = null;
+        physics.applyImpulse(0.0, -0.45);
+        _showBubble(finished.reaction, durationMs: 4800);
+        if (!stateMachine.isAssistantBusy) {
+          stateMachine.transitionTo(
+            MascotState.celebrating,
+            nowMs: now,
+            durationMs: 1600,
+            nextOnExpiry: MascotState.idle,
+            force: true,
+          );
+        }
+        if (_settings.hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+        if (_spaceActive &&
+            petLife.spaceVoiceEnabled &&
+            !_settings.isQuietAt(DateTime.now())) {
+          unawaited(_speakShortLocalReaction(finished.reaction));
+        }
+        unawaited(_persistPetLife());
+      }
+    }
+
+    // Check if ENO reaches the bouncy play ball and bats it into the air!
+    final ball = petLife.activeBall;
+    if (ball != null &&
+        (physics.x - ball.x).abs() < 0.11 &&
+        (physics.y - ball.y).abs() < 0.13 &&
+        ball.vy >= -0.15) {
+      ball.kick((physics.facingRight ? 1.0 : -1.0) * 0.55, -1.05);
+      physics.triggerSquashPulse(sx: 0.90, sy: 1.14);
+      petLife.emitBurst(
+        kind: SpaceParticleKind.star,
+        x: ball.x,
+        y: ball.y,
+        count: 5,
+        color: const Color(0xFFE5B84E),
+      );
+      if (_settings.hapticsEnabled) unawaited(HapticFeedback.selectionClick());
+    }
+
+    if (stepRes.landed) {
+      petLife.emitBurst(
+        kind: SpaceParticleKind.dust,
+        x: physics.x,
+        y: physics.maxY,
+        count: 4,
+        color: const Color(0xFFD9C7B0),
+      );
+    }
 
     if (stepRes.hitBoundary && !stateMachine.isAssistantBusy) {
       _emitEvent(
@@ -895,9 +1244,9 @@ class MascotEngine extends ChangeNotifier {
     }
   }
 
-  void _showBubble(String text) {
+  void _showBubble(String text, {int durationMs = 4200}) {
     _bubbleText = text;
-    _bubbleExpiresAtMs = _nowMs + 4000;
+    _bubbleExpiresAtMs = _nowMs + durationMs;
   }
 
   Future<void> _speakShortLocalReaction(String text) async {

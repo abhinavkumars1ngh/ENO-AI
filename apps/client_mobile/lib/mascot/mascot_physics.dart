@@ -42,6 +42,10 @@ class MascotPhysicsBody {
   final double maxY;
 
   double leanRad = 0.0;
+  double spinRad = 0.0;
+  double angularVel = 0.0;
+  double squashX = 1.0;
+  double squashY = 1.0;
   bool facingRight = true;
   bool onGround = true;
   bool isDragging = false;
@@ -56,9 +60,34 @@ class MascotPhysicsBody {
     ax = 0.0;
     ay = 0.0;
     leanRad = 0.0;
+    spinRad = 0.0;
+    angularVel = 0.0;
+    squashX = 1.0;
+    squashY = 1.0;
     onGround = (maxY - y).abs() < 0.02;
     isDragging = false;
     bracingEdge = null;
+  }
+
+  /// Launches ENO upward with joyful stretch + optional playful flip spin!
+  void launchToss({double strength = 0.85, double lateralBias = 0.0}) {
+    if (isDragging) return;
+    final clamped = strength.clamp(0.35, 1.0);
+    vy = -(1.25 + clamped * 0.72);
+    vx = (vx * 0.4 + lateralBias * 0.65).clamp(-1.4, 1.4);
+    onGround = false;
+    // Springy vertical launch stretch!
+    squashX = 0.80;
+    squashY = 1.24;
+    if (clamped >= 0.72) {
+      angularVel = (facingRight ? 1.0 : -1.0) * (5.2 + clamped * 3.0);
+    }
+  }
+
+  /// Triggers a quick responsive squash-bounce (e.g., on pat, chew, or happy hop).
+  void triggerSquashPulse({double sx = 1.18, double sy = 0.84}) {
+    squashX = sx.clamp(0.72, 1.32);
+    squashY = sy.clamp(0.72, 1.32);
   }
 
   /// Applies a bounded velocity impulse (e.g., shake, jolt, or jump).
@@ -187,12 +216,16 @@ class MascotPhysicsBody {
     var landed = false;
     if (y >= maxY) {
       y = maxY;
-      if (!wasOnGround && vy > 0.35) {
+      if (!wasOnGround && vy > 0.30) {
         landed = true;
+        // Responsive landing squash proportional to impact speed!
+        final impact = (vy / 1.8).clamp(0.15, 1.0);
+        squashX = 1.0 + impact * 0.24;
+        squashY = 1.0 - impact * 0.22;
       }
-      if (vy > 0.75) {
-        // Tiny playful bounce on hard drop, then settle cleanly.
-        vy = -vy * 0.18;
+      if (vy > 0.65) {
+        // Playful elastic bounce on drop/toss landing, then settle cleanly.
+        vy = -vy * 0.28;
         onGround = false;
       } else {
         vy = 0.0;
@@ -202,10 +235,25 @@ class MascotPhysicsBody {
       onGround = false;
     }
 
-    // 5. Visual lean & facing direction.
+    // 5. Visual lean, airborne spin, squash-and-stretch spring recovery.
     if (vx.abs() > 0.04) facingRight = vx > 0;
     final targetLean = (effectiveTiltX * 0.26 + vx * 0.18).clamp(-0.34, 0.34);
     leanRad += (targetLean - leanRad) * (dt * 10.0).clamp(0.0, 1.0);
+
+    if (!onGround) {
+      spinRad += angularVel * dt;
+      angularVel *= math.pow(0.96, dt * 60.0).toDouble();
+    } else {
+      // Smoothly unwind spin upright on landing.
+      angularVel = 0.0;
+      spinRad *= math.pow(0.75, dt * 60.0).toDouble();
+      if (spinRad.abs() < 0.01) spinRad = 0.0;
+    }
+
+    // Spring squash/stretch back toward (1.0, 1.0).
+    final springAlpha = (dt * 11.0).clamp(0.0, 1.0);
+    squashX += (1.0 - squashX) * springAlpha;
+    squashY += (1.0 - squashY) * springAlpha;
 
     final speed = math.sqrt(vx * vx + vy * vy);
     return PhysicsStepResult(
