@@ -1,121 +1,149 @@
-<p align="center"><img src="assets/eno.png" width="108" height="108" alt="ENO’s brown pixel bear in a yellow collar"></p>
+<p align="center">
+  <img src="assets/eno.png" width="128" height="128" alt="ENO, a brown pixel bear in a yellow collar">
+</p>
 
-# ENO
+<h1 align="center">ENO</h1>
 
-[![Protocol checks](https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml/badge.svg?branch=main)](https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml)
-[![Download Android APK](https://img.shields.io/badge/Android-Download%20APK-3DDC84?logo=android&logoColor=white)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)
+<p align="center">
+  <strong>A voice-first AI companion, built to help people feel heard.</strong>
+</p>
 
-I started ENO because I know how much it matters to feel heard. Sometimes you want to talk about a hard day. Sometimes what would help most is remembering one small thing for tomorrow. I want to build for both moments. My hope is for a society that puts people first, and this little bear is my way of working toward that.
+<p align="center">
+  <a href="https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml">
+    <img src="https://github.com/abhinavkumars1ngh/ENO-AI/actions/workflows/protocol.yml/badge.svg?branch=main" alt="Protocol checks">
+  </a>
+  <a href="https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk">
+    <img src="https://img.shields.io/badge/Android-Download%20APK-3DDC84?logo=android&logoColor=white" alt="Download Android APK">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT License">
+  </a>
+  <a href="https://github.com/abhinavkumars1ngh/ENO-AI/releases">
+    <img src="https://img.shields.io/github/v/release/abhinavkumars1ngh/ENO-AI?include_prereleases&label=Release" alt="Latest release">
+  </a>
+</p>
 
-— Abhinav :)
+I started ENO because I know how much it matters to feel heard. Sometimes you want to talk about a hard day. Sometimes what would help most is remembering one small thing for tomorrow. I want to build for both moments.
+
+My hope is for a society that puts people first, and this little bear is my way of working toward that.
+
+**— Abhinav :)**
 
 ---
 
-## Download & Install (Quick Links)
+## Start here
 
-| Platform | Direct Download / Install | Source Location | Full Guide |
-| --- | --- | --- | --- |
-| **Android** | **[Download `ENO-AI.apk` (Direct APK)](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)** · [SHA-256](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256) · [All Releases](https://github.com/abhinavkumars1ngh/ENO-AI/releases) | [`apps/client_mobile/android/`](apps/client_mobile/android) (shared Flutter app in [`apps/client_mobile/`](apps/client_mobile)) | [Android guide](docs/android.md) |
-| **iPhone (iOS)** | **No direct `.ipa` download** (Apple requires signing). Install free via Xcode with `./scripts/install-iphone.sh`, or upload to TestFlight with `./scripts/upload-testflight.sh` (paid Apple Developer account). | [`apps/client_mobile/ios/`](apps/client_mobile/ios) (shared Flutter app in [`apps/client_mobile/`](apps/client_mobile)) | [iOS guide](docs/iphone-distribution.md) |
-| **macOS (Local Server)** | Build `Eno Server.app` from source on Apple Silicon (M1–M4). | [`apps/server_mac/`](apps/server_mac) + [`backend/`](backend) | [Mac guide](docs/mac.md) |
-| **Cloud / Docker Gateway** | Self-host `backend/` with any OpenAI-compatible API via Docker Compose. | [`deployment/`](deployment) + [`backend/`](backend) | [Cloud guide](docs/cloud-deployment.md) |
+| I want to... | Choose this |
+| --- | --- |
+| Use ENO on Android now | [Download the APK](#download-the-android-apk) |
+| Use ENO on iPhone | [Build and install with Xcode](#install-on-iphone) |
+| Keep text and voice processing on my Mac | [Set up Mac Local Mode](#set-up-mac-local-mode) |
+| Use ENO away from home through my own network | [Configure Tailscale](#private-remote-access-with-tailscale) |
+| Host ENO on my own server | [Deploy the Docker gateway](#deploy-the-docker-gateway) |
+| Explore or contribute to the source | [Understand the architecture](#architecture) |
 
-> **Where is the Android app in this repo?**
-> Both Android and iOS share the same Flutter codebase in **[`apps/client_mobile/`](apps/client_mobile)**:
-> - Shared Dart UI & logic: [`apps/client_mobile/lib/`](apps/client_mobile/lib)
-> - Android project: [`apps/client_mobile/android/`](apps/client_mobile/android)
-> - iOS project: [`apps/client_mobile/ios/`](apps/client_mobile/ios)
+<details open>
+<summary><strong>Which mode should I choose?</strong></summary>
+
+| Mode | Runs with | Internet | API key needed | Best for |
+| --- | --- | --- | --- | --- |
+| **InPhone** | LiteRT-LM on Android | No, after model download | No | Private, offline conversations |
+| **Mac Local** | MLX gateway on Apple Silicon | Only for the initial setup and optional downloads | No | Higher-quality local text, vision, STT, and TTS |
+| **Cloud** | Gemini, Groq, Claude, OpenRouter, or ModelUXAI | Yes | Yes | Fastest setup and access to hosted models |
+| **Self-hosted gateway** | OpenAI-compatible backend | Depends on provider | Depends on provider | Full control, Docker deployment, and custom endpoints |
+
+</details>
 
 ---
 
-## What ENO is
+## What is ENO?
 
-**ENO** is an extensible, voice-first personal AI assistant infrastructure designed to put human agency and privacy first. You can run ENO completely locally on your own Apple Silicon Mac, connect over your private [Tailscale](https://tailscale.com) tailnet when away from home, or configure your own cloud-hosted inference providers — without depending on anyone else's personal servers, models, or API accounts.
+ENO is an extensible, voice-first personal AI assistant infrastructure designed around **human agency, privacy, and control**.
 
-This repository ships the **open infrastructure** that powers ENO:
+It can run:
 
-- **`apps/client_mobile`** — Cross-platform **Android + iOS** Flutter app with voice, text, camera sheet, native Generative UI cards, 5 persisted themes, a frosted 3×3 **ENO Space** folder menu, an interactive **Personal Wellbeing Space** (Google Health Connect, Direct BLE fitness band sync, Xiaomi Cloud, Apple Health, and Calendar/Reminders), and one-tap switching between **Cloud Mode** (your own API keys), **Mac Local Mode** (paired Mac / self-hosted gateway), and **InPhone Mode** (fully on-device Android inference via LiteRT-LM).
-- **`apps/server_mac`** — macOS Flutter menu-bar app (`Eno Server`) that supervises the local Python gateway, discovers installed models, manages Tailscale Serve, generates one-time QR pairing invitations, displays sanitized diagnostics, and revokes paired devices.
-- **`backend/`** — Python / FastAPI dual-mode inference gateway supporting local Apple Silicon MLX models (`LLM_BACKEND=mlx`) and OpenAI-compatible remote endpoints (`LLM_BACKEND=openai`), TLS-pinned WebSocket transport, per-device token auth, and SQLite persistence.
-- **`packages/eno_core`** — Shared MIT-licensed Dart protocol models, binary PCM audio framing, TLS certificate-pinning / Tailscale Serve CA client, and cross-language contract tests against `docs/fixtures/device-v1`.
+- completely on an Android phone;
+- locally on Apple Silicon with MLX;
+- privately over a Tailscale tailnet;
+- through your own cloud or OpenAI-compatible provider.
 
 ### Public infrastructure, private intelligence
 
-Cloning this repository gives you the complete machinery to run, customize, and deploy your own ENO instance. It intentionally **excludes** the author's private fine-tuned weights, training datasets, proprietary persona prompts, personal memories, and private signing credentials. Generic demonstration prompts are included so you can run immediately and substitute your own models and prompts.
+This repository contains the open infrastructure used to run and customize ENO. It intentionally excludes the author's private fine-tuned weights, training data, proprietary persona prompts, personal memories, and private signing credentials.
+
+That means you can clone it, choose an open or hosted model, and give ENO your own persona and context without pretending the public demo is the author's private setup.
 
 ---
 
-## What's new (latest: `v1.9.5`)
+## Highlights
 
-- **InPhone — Fully On-Device AI (Android)**: Run small language models (such as `LFM2.5-1.2B-Instruct` and `Gemma 3 1B IT`) directly on your phone via **Google AI Edge LiteRT-LM** with offline on-device speech recognition — no internet, Mac, or cloud API required after downloading a model.
-- **Single-Surface Non-Blocking Dynamic Island (Android)**: One continuous, un-dimmed morphing overlay anchored around the camera cutout that keeps the living interactive ENO bear alive across listening, compact thinking, and speaking states while letting you keep using other apps normally. Supports Cloud, Mac Local, and offline InPhone modes plus live fitness tracking.
-- **Personal Wellbeing Space & Interactive Detail Sheets (Android)**: Concentric-ring Wellness Hero, 2×2 pastel bento cards, 7/30/90-day History tab, and tappable detail sheets for **Sleep Report & Hypnogram** (4-stage Awake/REM/Core/Deep chart with Y-axis labels, composition bar, sleep score & efficiency), **24-Hour Heart Rate Curve**, and **Walking Steps & Activity**.
-- **Direct Bluetooth (BLE) Fitness Band + Health Connect + Xiaomi Cloud (Android)**: Connect directly to supported BLE wearables (including Mi Smart Band 6 live 2s heart rate, real-time steps/calories/distance, AES-128 auth, and minute-by-minute sleep/HR/steps history sync with midnight rollover), alongside parallelized Google Health Connect queries with source filtering.
-- **Minimalist Layered UI & 5-Theme Appearance Picker**: Decluttered top bar with a frosted top-right **3×3 ENO Space folder popup**, **5 persisted themes** (System, Warm Ivory, Forest Dark, OLED Midnight, Warm Espresso), and native **Generative UI** cards for code, tables, and flowcharts.
+<table>
+  <tr>
+    <td><strong>Voice, text, and camera</strong><br>Talk to ENO, type naturally, or share a photo through the mobile interface.</td>
+    <td><strong>On-device Android AI</strong><br>Run curated LiteRT-LM models completely offline after download.</td>
+  </tr>
+  <tr>
+    <td><strong>Cloud or local</strong><br>Switch between hosted providers, a paired Mac, or on-device inference.</td>
+    <td><strong>Tailscale access</strong><br>Reach a Mac gateway privately from your phone without public port forwarding.</td>
+  </tr>
+  <tr>
+    <td><strong>Living mascot</strong><br>A 2D animated bear with character states, reactions, physics, and lip-synced speech.</td>
+    <td><strong>Personal wellbeing</strong><br>Health data, fitness bands, calendars, reminders, and interactive history views.</td>
+  </tr>
+  <tr>
+    <td><strong>Native generative UI</strong><br>Render code, tables, flowcharts, and useful detail cards in the app.</td>
+    <td><strong>Open protocol</strong><br>Shared Dart/Python contracts, TLS-pinned transport, and cross-language tests.</td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>Android platform features</strong></summary>
+
+- Direct APK distribution
+- LiteRT-LM on-device inference
+- On-device speech recognition
+- Non-blocking Dynamic Island-style companion
+- 5 persisted appearance themes
+- 3×3 frosted ENO Space folder
+- ENO Mini, Companion, Wellbeing, and Ask ENO widgets
+- Google Health Connect
+- Direct BLE fitness band sync
+- Xiaomi Cloud integration
+- Verified Google Calendar and planner CRUD
+- Sleep, heart-rate, steps, and history detail sheets
+
+</details>
+
+<details>
+<summary><strong>iOS platform features</strong></summary>
+
+- Shared Flutter codebase
+- Free personal Apple ID installation with Xcode
+- Optional TestFlight upload pipeline
+- Apple Health and calendar/reminders integrations
+- App Intents and Shortcuts templates
+- In-app floating companion
+- Cloud and paired-Mac local modes
+
+</details>
 
 ---
 
-## Capability status
+## Download the Android APK
 
-| Component | Status | Notes |
-| --- | --- | --- |
-| Device protocol v1 & Dart/Python contract tests | **Implemented** | Verified in CI (`packages/eno_core` + `backend/tests/test_mobile_contract.py`) |
-| Android app (`apps/client_mobile/android`) & signed APK release | **Implemented** | Direct APK download via GitHub Releases; source build supported |
-| iOS app (`apps/client_mobile/ios`) & install/TestFlight scripts | **Implemented** | Free personal Xcode install (`install-iphone.sh`) + TestFlight pipeline (`upload-testflight.sh`) |
-| Mac menu-bar server (`apps/server_mac`) | **Implemented** | Process supervisor, QR pairing, TLS pinning, model selection, Tailscale Serve UI |
-| Local inference via MLX (Apple Silicon) | **Implemented** | Text (`mlx-lm`), optional vision (`mlx-vlm`), STT (`mlx-whisper`), TTS (`mlx-audio`) |
-| **InPhone** on-device inference via LiteRT-LM | **Implemented (Android)** | Fully offline on-device LLMs (`LFM2.5-1.2B`, `Gemma 3 1B`, etc.) + on-device STT |
-| Cloud inference (direct mobile & gateway) | **Implemented** | Mobile direct: Gemini, Groq, Claude, OpenRouter, ModelUXAI; Gateway: OpenAI-compatible; Generative UI cards |
-| Private remote access via Tailscale / Tailnet | **Implemented** | Direct tailnet IP (pinned TLS) or `tailscale serve --https` (`.ts.net` CA) |
-| Living Mascot Engine, 2D physics & ENO's Space | **Implemented (iOS + Android)** | Local on-device Core Motion (iOS) & SensorManager (Android), 19 character states, TTS lip-sync, tiered reactions |
-| Non-blocking Dynamic Island & Default Digital Assistant | **Implemented (Android)** | Single-surface morphing overlay around the camera cutout; Power/corner-swipe activation; works with Cloud, Mac Local & offline InPhone |
-| Personal Wellbeing Space, BLE Band & Health Connect | **Implemented (Android)** | Direct BLE wearable sync (Mi Smart Band 6), parallelized Health Connect, Xiaomi Cloud, Sleep Hypnogram, 24h HR Curve, Steps & 7/30/90d History |
-| Android Companion & Wellbeing Home Widgets | **Implemented (Android)** | ENO Mini (2×2), ENO Companion (4×2), ENO Wellbeing (4×3/4×4), and Ask ENO AI pill widget |
-| Verified Google Calendar & Personal Planner ("Your Day") | **Implemented (Android)** | Prefers writable `com.google` calendars, read-back verified CRUD, origin badges & sync log |
-| Minimalist 3×3 Space Folder & 5-Theme Appearance System | **Implemented (Android + iOS)** | Frosted top-right folder menu + System, Warm Ivory, Forest Dark, OLED Midnight & Warm Espresso themes |
-| iOS App Intents, Health & Calendar/Reminders | **Implemented (iOS)** | Requires user permission on device; Shortcuts templates included |
-| iOS In-App Floating Companion | **Implemented (iOS)** | Draggable in-app companion (iOS does not allow third-party overlays above unrelated apps) |
-| iOS Picture-in-Picture floating pet & Live Activity | **Planned / Experimental** | Not yet enabled in this release |
+### Fastest path
 
----
+1. Open the latest release and download [`ENO-AI.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk).
+2. Open the APK from **Notifications** or the **Files** app.
+3. If Android blocks it, allow **Install unknown apps** for that source.
+4. Launch ENO and choose an AI mode.
 
-## Architecture overview
+Optional files:
 
-```mermaid
-flowchart LR
-    U["You"] -->|Voice, text or photo| M["ENO Mobile (Android / iOS)"]
-    M -->|"InPhone Mode (Android): Offline"| P["On-Device LiteRT-LM"]
-    M -->|"Local Mode: TLS-pinned / Tailscale Serve WS"| S["ENO Gateway (Mac or Self-Hosted)"]
-    S -->|"LLM_BACKEND=mlx"| L["Local MLX Models (Offline)"]
-    S -->|"LLM_BACKEND=openai"| C1["Your OpenAI-Compatible Endpoint"]
-    M -->|"Cloud Mode: HTTPS (Your API Key)"| C2["Gemini / Groq / Claude / OpenRouter"]
-    W["BLE Band / Health Connect / Calendar"] -.->|"On-device context"| M
-```
+- [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
+- [All releases](https://github.com/abhinavkumars1ngh/ENO-AI/releases)
 
-See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) for full details.
-
----
-
-## 1. Android Setup (Easiest {No seriously!!} Direct APK Download)
-
-### Option A: Download & install the APK directly on your phone (no computer needed)
-
-1. On your Android phone, tap the direct download link:
-   - **[Download `ENO-AI.apk`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk)**
-   - Optional checksum: [`ENO-AI.apk.sha256`](https://github.com/abhinavkumars1ngh/ENO-AI/releases/latest/download/ENO-AI.apk.sha256)
-2. Open the downloaded `ENO-AI.apk` from your notifications or **Files** app.
-3. If Android asks for permission, tap **Settings** → enable **Allow from this source** → go back and tap **Install**.
-4. Open **ENO AI** and choose your AI engine:
-   - **Cloud Mode (fastest start)**: Pick a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI), paste your own API key and model ID, and start chatting immediately.
-   - **InPhone Mode (100% offline on Android)**: Switch the AI engine to **InPhone**, download a curated LiteRT-LM model (such as `LFM2.5-1.2B-Instruct` or `Gemma 3 1B IT`), and run completely offline — including from the Dynamic Island.
-   - **Mac Local Mode (private on your Mac)**: Complete [Section 3 (Mac Setup)](#3-mac-setup-local-backend--desktop-app) below, then scan the QR code from **Eno Server**.
-5. **Optional — Dynamic Island Default Assistant, Home Widgets & Wellbeing Space**:
-   - **Default Assistant**: Go to Android **Settings → Apps → Default apps → Digital assistant app** → choose **ENO AI**. Long-press the Power button, swipe up from a bottom corner, or long-press Home from any screen to summon the non-blocking ENO Dynamic Island while continuing to use other apps.
-   - **Home Screen Widgets**: Long-press your home screen → **Widgets** → choose **ENO Mini (2×2)**, **ENO Companion (4×2)**, **ENO Wellbeing (4×3/4×4)**, or **Ask ENO AI**.
-   - **Wellbeing Space**: Open the top-right **ENO Space** folder → **Wellbeing** to connect your BLE fitness band (e.g., Mi Smart Band 6), Google Health Connect, or Xiaomi Cloud and inspect your Sleep Hypnogram, 24h Heart Rate Curve, and Walking Steps.
-   - Full details in [docs/android.md](docs/android.md).
-
-### Option B: Build the Android APK from source
+### Build it yourself
 
 ```sh
 git clone https://github.com/abhinavkumars1ngh/ENO-AI.git
@@ -125,60 +153,79 @@ flutter test
 flutter build apk --release
 ```
 
-The APK is output to `apps/client_mobile/build/app/outputs/flutter-apk/app-release.apk`. See [docs/android.md](docs/android.md) for ADB install and custom keystore signing (`scripts/sign-android-beta.sh`).
+The output is `apps/client_mobile/build/app/outputs/flutter-apk/app-release.apk`.
+
+> For signing and ADB installation, see [docs/android.md](docs/android.md).
 
 ---
 
-## 2. iPhone (iOS) Setup (Too broke to push the app, please don't take this route)
+## Install on iPhone
 
-> **Why isn't there a direct `.ipa` download button for iOS?**
-> Unlike Android APKs, Apple does not allow stock iPhones to install unsigned `.ipa` files downloaded from a web link. Every iOS install must be signed by either your own free Apple ID via Xcode or distributed through Apple's TestFlight / App Store Connect (which requires a paid Apple Developer account). Public TestFlight links are not yet published.
+Apple requires every iPhone build to be signed. There is no direct `.ipa` download like Android.
 
-> **Important:** On an iPhone, `localhost` / `127.0.0.1` refers to the iPhone itself, not your Mac. Always pair using your Mac's LAN IP (same Wi-Fi) or your Tailscale MagicDNS hostname / Tailscale IP.
+**Requirements**
 
-### Option A: Install directly on your iPhone with a free Apple ID (recommended)
+- macOS with Xcode
+- CocoaPods
+- Flutter 3.38+
+- A USB cable
+- An iPhone with Developer Mode enabled
+- A free Apple ID, or a paid Apple Developer account for TestFlight/App Store distribution
 
-**Requirements:** A Mac with Xcode, CocoaPods, Flutter 3.38+, a USB cable, and any free Apple ID.
-
-1. Open **Xcode → Settings → Accounts** on your Mac and sign in with your Apple ID.
-2. Connect your iPhone via USB, unlock it, tap **Trust This Computer**, and enable **Settings → Privacy & Security → Developer Mode** on the iPhone.
-3. Clone `ENO-AI` and find your connected iPhone's identifier:
-   ```sh
-   git clone https://github.com/abhinavkumars1ngh/ENO-AI.git
-   cd ENO-AI
-   xcrun devicectl list devices
-   ```
-4. Find your 10-character Personal Team ID in Xcode (open `apps/client_mobile/ios/Runner.xcworkspace`, select `Runner` → **Signing & Capabilities** → select your Personal Team).
-5. Run the included one-command iPhone installer:
-   ```sh
-   APPLE_TEAM_ID=YOUR_TEAM_ID IPHONE_ID=YOUR_DEVICE_ID ./scripts/install-iphone.sh
-   ```
-6. On your iPhone, go to **Settings → General → VPN & Device Management** and trust your developer profile, then open **ENO**.
-
-Free Apple ID profiles expire every 7 days; re-run the exact same command to renew in place without losing any app data.
-
-### Option B: TestFlight pipeline (for enrolled Apple Developer teams)
-
-If you have a paid Apple Developer Program account and an App Store CONTACT ME PLEASE!!!! I can't afford that yet ;-;
+### Personal-device installation
 
 ```sh
-APPLE_TEAM_ID=ENROLLED_TEAM_ID BUILD_NUMBER=1 ./scripts/upload-testflight.sh
+git clone https://github.com/abhinavkumars1ngh/ENO-AI.git
+cd ENO-AI
+
+open apps/client_mobile/ios/Runner.xcworkspace
+xcrun devicectl list devices
 ```
 
-See [docs/iphone-distribution.md](docs/iphone-distribution.md) for full iOS details.
+In Xcode:
 
-### After installing on iPhone
+1. Sign in under **Settings → Accounts**.
+2. Select `Runner` → **Signing & Capabilities**.
+3. Choose your Personal Team.
+4. Run the app on your connected iPhone.
 
-- **Cloud Mode**: Open **Settings → Cloud Mode** → choose a provider (Google Gemini, Groq, Anthropic Claude, OpenRouter, or ModelUXAI) and enter your own API key (stored securely in iOS Keychain).
-- **Local Mode**: Open **Settings → Local Mode** → scan the QR code from **Eno Server** on your Mac (or enter host, port, token, and certificate fingerprint manually).
+The repository also provides one-command installation:
+
+```sh
+APPLE_TEAM_ID=YOUR_TEAM_ID \
+IPHONE_ID=YOUR_DEVICE_ID \
+./scripts/install-iphone.sh
+```
+
+Free Apple IDs use profiles that expire periodically, so rerun the same command to renew them.
+
+### TestFlight
+
+```sh
+APPLE_TEAM_ID=ENROLLED_TEAM_ID \
+BUILD_NUMBER=1 \
+./scripts/upload-testflight.sh
+```
+
+See [docs/iphone-distribution.md](docs/iphone-distribution.md) for the complete workflow.
 
 ---
 
-## 3. Mac Setup (Local Backend + Desktop App)
+## Set up Mac Local Mode
 
-**Requirements:** Apple Silicon Mac (M1/M2/M3/M4, 16 GB+ RAM recommended), macOS 13+, Python 3.12 (arm64), Xcode, Flutter 3.38+ / Dart 3.10.7.
+Mac Local Mode runs the ENO gateway and compatible MLX models on Apple Silicon.
 
-### A. Create the Python environment
+**Requirements**
+
+- Apple Silicon Mac: M1–M4
+- macOS 13 or newer
+- Python 3.12 for arm64
+- Xcode
+- Flutter 3.38+ / Dart 3.10.7
+- 16 GB RAM recommended
+
+<details open>
+<summary><strong>1. Create the Python environment</strong></summary>
 
 ```sh
 git clone https://github.com/abhinavkumars1ngh/ENO-AI.git
@@ -189,21 +236,29 @@ python3.12 -m venv .venv
 echo "$PWD/.venv/bin/python"
 ```
 
-Copy [`.env.example`](.env.example) to `.env` if you want to customize storage paths, model directories (`ENO_MODELS_DIR`), or cloud fallback settings.
+Copy `.env.example` to `.env` when you need to customize model directories or storage paths.
 
-### B. Download a local MLX model
+</details>
 
-ENO runs its backend with Hugging Face in offline mode (`HF_HUB_OFFLINE=1`). Download at least one compatible MLX model once (for example `mlx-community/gemma-2-2b-it-4bit`, ~1.5 GB, subject to its model license):
+<details>
+<summary><strong>2. Download a local MLX model</strong></summary>
+
+For example:
 
 ```sh
-HF_HUB_DOWNLOAD_TIMEOUT=120 HF_HUB_ETAG_TIMEOUT=60 HF_HUB_DISABLE_XET=1 \
-  .venv/bin/hf download mlx-community/gemma-2-2b-it-4bit \
+HF_HUB_DOWNLOAD_TIMEOUT=120 \
+HF_HUB_ETAG_TIMEOUT=60 \
+HF_HUB_DISABLE_XET=1 \
+.venv/bin/hf download mlx-community/gemma-2-2b-it-4bit \
   --local-dir mlx_models/gemma-2-2b-it-4bit
 ```
 
-Any complete MLX model folder inside `mlx_models/`, `models/`, `ENO_MODELS_DIR`, or `~/.cache/huggingface/hub` is discovered automatically.
+ENO discovers complete model folders in `mlx_models/`, `models/`, `ENO_MODELS_DIR`, or the Hugging Face cache.
 
-### C. Build and launch `Eno Server.app`
+</details>
+
+<details>
+<summary><strong>3. Build and launch Eno Server</strong></summary>
 
 ```sh
 cd apps/server_mac
@@ -214,72 +269,151 @@ open build/macos/Build/Products/Release/"Eno Server.app"
 ```
 
 In **Eno Server**:
-1. Set **Repository folder** to your `ENO-AI` checkout path.
-2. Set **MLX Python interpreter** to the absolute `.venv/bin/python` path printed in step A.
-3. Set **Address shown in QR** to your Mac's LAN IP (e.g., `192.168.1.x` — never `127.0.0.1` for a phone) or your Tailscale hostname/IP.
-4. Click **Start backend**, choose an installed model under **Local models on this Mac**, and click **New QR invitation**.
 
-See [docs/mac.md](docs/mac.md) for troubleshooting and manual CLI startup.
+1. Set **Repository folder** to the `ENO-AI` checkout.
+2. Set **MLX Python interpreter** to the absolute `.venv/bin/python` path.
+3. Set the QR address to your Mac's LAN IP or Tailscale hostname.
+4. Start the backend and choose an installed model.
+5. Generate a new QR invitation and scan it from ENO on your phone.
 
----
+</details>
 
-## 4. Tailscale (Tailnet) Setup for Remote Access
-
-To talk to your Mac's local models from your iPhone or Android phone over cellular or outside Wi-Fi **without ever opening router ports**:
-
-1. Install **Tailscale** on your Mac and on your phone, and sign both into the **same tailnet**.
-2. In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns), enable **MagicDNS** and **HTTPS Certificates** (required for Tailscale Serve `.ts.net` TLS).
-3. Start **Eno Server** on your Mac. The gateway automatically detects Tailscale and adds your Tailscale IP and `.ts.net` MagicDNS name to its TLS certificate SANs.
-4. Choose one of two private transport modes:
-   - **Option A — Tailscale Serve HTTPS (recommended)**: In **Eno Server**, click **Enable Tailscale Serve** (or run `tailscale serve --bg --https=8443 https+insecure://127.0.0.1:8443`). Generate a QR invitation using your `<mac>.<tailnet>.ts.net` hostname.
-   - **Option B — Direct Tailscale IP (`100.x.y.z`)**: Generate a QR invitation with your Mac's `100.x.y.z` Tailscale IP. The phone pins the exact SHA-256 certificate fingerprint.
-
-   But of course it may or may not work, so the best thing what I usually do is just copy the json(you will have an option to copy the value) and please do not revoke the connection as long as you are going to connect with that device again, just stop the backend and close it. More than enough :)
-
-> ENO **never** enables `tailscale funnel` (public internet exposure). Your backend remains private to your tailnet.
-
-For full details and troubleshooting, see [docs/tailscale.md](docs/tailscale.md).
+See [docs/mac.md](docs/mac.md) for manual startup and troubleshooting.
 
 ---
 
-## 5. Cloud Backend Deployment (Docker / Linux)
+## Private remote access with Tailscale
 
-You can also host the ENO gateway itself on any Linux server using an OpenAI-compatible inference provider:
+With Tailscale, your phone can reach the Mac gateway over cellular or outside your local Wi-Fi without opening router ports.
+
+1. Install Tailscale on the Mac and phone.
+2. Sign both devices into the same tailnet.
+3. Enable **MagicDNS** and **HTTPS Certificates** in the Tailscale admin console.
+4. Start Eno Server on the Mac.
+5. Create a QR invitation using either:
+   - a Tailscale Serve `*.ts.net` HTTPS name; or
+   - the Mac's direct `100.x.y.z` Tailscale IP.
+
+Save the pairing JSON while it remains useful. The connection normally does not need to be revoked unless it is compromised or no longer belongs to a device you trust.
+
+> ENO does not enable Tailscale Funnel. The gateway stays inside your tailnet.
+
+See [docs/tailscale.md](docs/tailscale.md) for transport and certificate details.
+
+---
+
+## Deploy the Docker gateway
+
+The Docker gateway can proxy requests to an OpenAI-compatible provider.
 
 ```sh
 cp .env.example .env
-# Edit .env with ENO_MODE=cloud, LLM_BACKEND=openai, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_STANDARD, ENO_ADMIN_TOKEN
+
+# Set ENO_MODE, LLM_BACKEND, LLM_BASE_URL, LLM_API_KEY,
+# LLM_MODEL_STANDARD, and ENO_ADMIN_TOKEN in .env.
+
 cd deployment
 docker compose --env-file ../.env up -d --build
 ```
 
-See [docs/cloud-deployment.md](docs/cloud-deployment.md) for full configuration and pairing instructions.
+See [docs/cloud-deployment.md](docs/cloud-deployment.md) for configuration and pairing instructions.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["You"] -->|Voice, text, or photo| M["ENO Mobile<br/>Android / iOS"]
+    M -->|InPhone, Android| P["LiteRT-LM"]
+    M -->|TLS-pinned WebSocket| S["ENO Gateway<br/>Mac or Docker"]
+    S -->|LLM_BACKEND=mlx| L["MLX models"]
+    S -->|LLM_BACKEND=openai| C["OpenAI-compatible endpoint"]
+    M -->|Direct HTTPS| H["Gemini / Groq / Claude / OpenRouter"]
+    W["BLE / Health / Calendar"] -.-> M
+```
+
+### Repository map
+
+| Path | Purpose |
+| --- | --- |
+| [`apps/client_mobile/`](apps/client_mobile) | Shared Flutter app for Android and iOS |
+| [`apps/client_mobile/android/`](apps/client_mobile/android) | Android host project |
+| [`apps/client_mobile/ios/`](apps/client_mobile/ios) | iOS host project |
+| [`apps/server_mac/`](apps/server_mac) | macOS menu-bar server application |
+| [`backend/`](backend) | Python / FastAPI inference gateway |
+| [`packages/eno_core/`](packages/eno_core) | Shared Dart protocol and audio contracts |
+| [`deployment/`](deployment) | Docker deployment configuration |
+| [`docs/`](docs) | Platform, architecture, protocol, and security documentation |
+| [`scripts/`](scripts) | Setup, validation, signing, and distribution scripts |
+
+More detail:
+
+- [Architecture](docs/architecture.md)
+- [Device protocol](docs/protocol.md)
+- [Android guide](docs/android.md)
+- [iPhone guide](docs/iphone-distribution.md)
+- [Mac guide](docs/mac.md)
+- [Tailscale guide](docs/tailscale.md)
+- [Cloud deployment](docs/cloud-deployment.md)
+
+---
+
+## Capability status
+
+| Component | Status | Notes |
+| --- | --- | --- |
+| Device protocol v1 and contract tests | Implemented | Verified in CI |
+| Android app and APK releases | Implemented | Direct downloads and source builds |
+| iOS app and installation scripts | Implemented | Personal Xcode install and TestFlight pipeline |
+| Mac menu-bar server | Implemented | Model discovery, supervision, pairing, and diagnostics |
+| Apple Silicon MLX inference | Implemented | Local text, optional vision, STT, and TTS |
+| Android LiteRT-LM inference | Implemented | Offline on-device LLM and STT |
+| Direct hosted provider support | Implemented | Provider APIs and API-key configuration |
+| Tailscale private access | Implemented | Serve HTTPS or direct tailnet IP |
+| Wellbeing and wearable integrations | Implemented on Android | Permissions and device support vary |
+| iOS Health and calendar/reminders | Implemented | Requires user permissions |
+| iOS floating companion | Implemented | In-app companion due to iOS overlay restrictions |
+| iOS Picture-in-Picture and Live Activity | Planned / experimental | Not enabled in the current public release |
+
+---
+
+## Privacy and security notes
+
+- API keys and signing secrets should stay outside source control.
+- The mobile app can keep cloud keys in platform-secured storage.
+- Direct Tailscale IP transport uses the pinned certificate fingerprint.
+- Tailscale Serve uses a tailnet certificate.
+- ENO does not expose the backend through Tailscale Funnel.
+- Generic demo prompts are included; private persona and memory content are not.
+
+Please review [SECURITY.md](SECURITY.md) before reporting a vulnerability.
 
 ---
 
 ## Running tests locally
 
 ```sh
-# 1. Repository isolation & link integrity
+# Repository isolation and link integrity
 python3 scripts/check_repo_integrity.py
 
-# 2. Shared Dart protocol & contract fixtures
+# Shared Dart protocol and fixtures
 cd packages/eno_core
 dart pub get --enforce-lockfile
 dart analyze --fatal-infos
 dart test
 
-# 3. Backend protocol, security, lifecycle & dual-mode tests
+# Backend protocol, security, and lifecycle tests
 cd ../..
 python3.12 -m pytest backend/tests
 
-# 4. Mac desktop app tests
+# macOS desktop app
 cd apps/server_mac
 flutter pub get --enforce-lockfile
 flutter analyze
 flutter test
 
-# 5. Android & iOS mobile app tests
+# Android and iOS shared app
 cd ../client_mobile
 flutter pub get --enforce-lockfile
 flutter analyze
@@ -288,8 +422,15 @@ flutter test
 
 ---
 
-## Security & contributing
+## Contribute
 
-- Security policy and vulnerability reporting: [SECURITY.md](SECURITY.md)
-- Contribution guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
-- License: [MIT License](LICENSE). The ENO bear artwork (`assets/eno.png` and app launcher icons) is project artwork and is excluded from the MIT code license.
+ENO is being built openly, with equal care for the technical and human sides of AI companions.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and pull-request guidance.
+- Review [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+- Open an issue for bugs, feature requests, platform compatibility, or documentation gaps.
+- Licensed under the [MIT License](LICENSE).
+
+<p align="center">
+  <sub>The ENO bear artwork in <code>assets/eno.png</code> and the app launcher icons is project artwork and is not covered by the MIT code license.</sub>
+</p>
