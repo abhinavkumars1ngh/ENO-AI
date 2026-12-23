@@ -129,7 +129,7 @@ The APK is output to `apps/client_mobile/build/app/outputs/flutter-apk/app-relea
 
 ---
 
-## 2. iPhone (iOS) Setup
+## 2. iPhone (iOS) Setup (Too broke to push the app, please don't take this route)
 
 > **Why isn't there a direct `.ipa` download button for iOS?**
 > Unlike Android APKs, Apple does not allow stock iPhones to install unsigned `.ipa` files downloaded from a web link. Every iOS install must be signed by either your own free Apple ID via Xcode or distributed through Apple's TestFlight / App Store Connect (which requires a paid Apple Developer account). Public TestFlight links are not yet published.
