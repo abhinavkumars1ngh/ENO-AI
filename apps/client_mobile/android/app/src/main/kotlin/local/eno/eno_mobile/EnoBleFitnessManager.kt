@@ -98,6 +98,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var authKeyHex: String = prefs.getString("auth_key", "") ?: ""
     @Volatile private var bleAuthenticated: Boolean = false
     @Volatile private var authRequired: Boolean = false
+    @Volatile private var activeAuthFlag: Byte = 0x08
+    @Volatile private var authFallbackTried: Boolean = false
 
     @Volatile private var heartRateBpm: Int? = null
     @Volatile private var heartRateAt: String? = null
@@ -637,16 +639,23 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     }
 
     @SuppressLint("MissingPermission")
-    private fun startHuamiAuth(g: BluetoothGatt) {
+    private fun startHuamiAuth(g: BluetoothGatt, authFlag: Byte = 0x08, isFallback: Boolean = false) {
         val authSvc = g.getService(UUID_MI_BAND_SERVICE_2) ?: return
         val authCh = authSvc.getCharacteristic(UUID_MI_AUTH) ?: return
         val keyBytes = hexToBytes(authKeyHex)
         if (keyBytes == null || keyBytes.size != 16) return
-        Log.d(TAG, "Starting Huami AES-128-ECB auth on 0xFEE1...")
-        protocolNote = "Authenticating with $deviceName using Auth Key..."
+        activeAuthFlag = authFlag
+        authFallbackTried = isFallback
+        val reqCmd = if (authFlag == 0x08.toByte()) {
+            byteArrayOf(0x02, 0x08)
+        } else {
+            byteArrayOf(0x02, 0x00)
+        }
+        Log.i(TAG, "Starting Huami AES-128-ECB auth on 0xFEE1 (flag=0x${authFlag.toInt().toString(16)}, fallback=$isFallback)...")
+        protocolNote = "Authenticating with $deviceName (flag 0x${authFlag.toInt().toString(16)})..."
         synchronized(opQueue) {
             opQueue.add(GattOp.EnableNotify(authCh))
-            opQueue.add(GattOp.Write(authCh, byteArrayOf(0x02, 0x00), noResponse = true))
+            opQueue.add(GattOp.Write(authCh, reqCmd, noResponse = true))
         }
         if (!opInFlight) nextOp(g)
     }
@@ -729,12 +738,16 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 else -> "Connected (${g.services.size} GATT services)."
             }
 
-            enqueueStandardReads(g)
             if (hasAuth && authKeyHex.length == 32) {
-                startHuamiAuth(g)
-            } else if (hasMiBand) {
-                // Attempt history fetch immediately on the active link (works if already authenticated)
-                syncBandHistory(days = 7)
+                // Authenticate FIRST before touching protected HR/history characteristics,
+                // otherwise Mi Band 6 may drop the GATT link (status 19).
+                startHuamiAuth(g, authFlag = 0x08, isFallback = false)
+            } else {
+                enqueueStandardReads(g)
+                if (hasMiBand) {
+                    // Attempt history fetch immediately on the active link (works if already authenticated)
+                    syncBandHistory(days = 7)
+                }
             }
         }
 
@@ -972,13 +985,14 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         if (bytes.size < 3 || bytes[0] != 0x10.toByte()) return
         val cmd = bytes[1].toInt() and 0xFF
         val status = bytes[2].toInt() and 0xFF
-        Log.d(TAG, "Huami Auth response cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
+        val hexBytes = bytes.joinToString(" ") { "%02x".format(it) }
+        Log.i(TAG, "Huami Auth response cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size} raw=[$hexBytes]")
         if (cmd == 0x01 && status == 0x01) {
             // Standalone key accepted on band! Request random challenge immediately.
             protocolNote = "Band accepted new pairing key! Completing AES-128 handshake..."
             val authCh = g.getService(UUID_MI_BAND_SERVICE_2)?.getCharacteristic(UUID_MI_AUTH) ?: return
             synchronized(opQueue) {
-                opQueue.add(GattOp.Write(authCh, byteArrayOf(0x02, 0x00), noResponse = true))
+                opQueue.add(GattOp.Write(authCh, byteArrayOf(0x02, activeAuthFlag), noResponse = true))
             }
             if (!opInFlight) nextOp(g)
         } else if (cmd == 0x01) {
@@ -993,9 +1007,10 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 val encrypted = cipher.doFinal(challenge)
                 val payload = ByteArray(18)
                 payload[0] = 0x03
-                payload[1] = 0x00
+                payload[1] = activeAuthFlag
                 System.arraycopy(encrypted, 0, payload, 2, 16)
                 val authCh = g.getService(UUID_MI_BAND_SERVICE_2)?.getCharacteristic(UUID_MI_AUTH) ?: return
+                Log.i(TAG, "Sending AES-128-ECB challenge response (flag=0x${activeAuthFlag.toInt().toString(16)})")
                 synchronized(opQueue) {
                     opQueue.add(GattOp.Write(authCh, payload, noResponse = true))
                 }
@@ -1003,18 +1018,26 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             } catch (t: Throwable) {
                 protocolNote = "AES auth error: ${t.message}"
             }
+        } else if (cmd == 0x02 && !authFallbackTried) {
+            val altFlag: Byte = if (activeAuthFlag == 0x08.toByte()) 0x00 else 0x08
+            Log.i(TAG, "Huami cmd=0x02 rejected (status=0x${status.toString(16)}); retrying with flag=0x${altFlag.toInt().toString(16)}")
+            startHuamiAuth(g, authFlag = altFlag, isFallback = true)
         } else if (cmd == 0x03 && status == 0x01) {
             bleAuthenticated = true
             authRequired = false
             protocolNote = "Unlocked $deviceName via AES-128! Syncing live HR + 14-day sleep & steps..."
-            Log.d(TAG, "Huami AES-128-ECB Auth SUCCEEDED!")
+            Log.i(TAG, "Huami AES-128-ECB Auth SUCCEEDED!")
             enqueueStandardReads(g)
             triggerHeartRateNow()
             syncBandHistory(days = 14)
+        } else if (cmd == 0x03 && !authFallbackTried) {
+            val altFlag: Byte = if (activeAuthFlag == 0x08.toByte()) 0x00 else 0x08
+            Log.i(TAG, "Huami cmd=0x03 rejected (status=0x${status.toString(16)}); retrying with flag=0x${altFlag.toInt().toString(16)}")
+            startHuamiAuth(g, authFlag = altFlag, isFallback = true)
         } else if (cmd == 0x03) {
             bleAuthenticated = false
             authRequired = true
-            protocolNote = "Mi Band Auth Key rejected (status 0x${status.toString(16)}). Check your 32-hex Auth Key."
+            protocolNote = "Mi Band Auth Key rejected (status 0x${status.toString(16)}). Verify this is the band's 32-hex BLE Auth Key."
         }
     }
 
