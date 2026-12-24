@@ -260,14 +260,24 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                             stsServiceToken
                         }
                         if (token.isNotBlank() && uid.isNotBlank()) {
-                            prefs.edit()
+                            val edit = prefs.edit()
                                 .putString("user_id", uid)
                                 .putString("account_label", username.ifBlank { "Mi ID $uid" })
                                 .putString("ssecurity", ssec)
                                 .putString("service_token", token)
                                 .putString("region", cleanRegion)
                                 .putString("last_error", "")
-                                .apply()
+                            if (passToken.isNotBlank()) edit.putString("pass_token", passToken)
+                            if (cUserId.isNotBlank()) edit.putString("c_user_id", cUserId)
+                            if (sid == "xiaomiio") {
+                                edit.putString("io_ssecurity", ssec)
+                                edit.putString("io_service_token", token)
+                            }
+                            edit.apply()
+                            // Also eagerly fetch xiaomiio session while passToken is hot!
+                            if (sid != "xiaomiio" && passToken.isNotBlank()) {
+                                runCatching { acquireXiaomiIoSession(uid, passToken, cUserId) }
+                            }
                             val syncRes = syncToday()
                             return mapOf(
                                 "ok" to true,
@@ -332,14 +342,25 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
             return mapOf("ok" to false, "message" to "Signed in to Xiaomi, but could not obtain a health service token.")
         }
 
-        prefs.edit()
+        val passToken = authJson.optString("passToken", "")
+            .ifBlank { cookies["passToken"] ?: "" }
+        val cUserId = authJson.optString("cUserId", "")
+            .ifBlank { cookies["cUserId"] ?: "" }
+
+        val edit = prefs.edit()
             .putString("user_id", userId)
             .putString("account_label", accountLabel.ifBlank { "Mi ID $userId" })
             .putString("ssecurity", ssecurity)
             .putString("service_token", serviceToken)
             .putString("region", cleanRegion)
             .putString("last_error", "")
-            .apply()
+        if (passToken.isNotBlank()) edit.putString("pass_token", passToken)
+        if (cUserId.isNotBlank()) edit.putString("c_user_id", cUserId)
+        edit.apply()
+
+        if (passToken.isNotBlank()) {
+            runCatching { acquireXiaomiIoSession(userId, passToken, cUserId) }
+        }
 
         val syncResult = syncToday()
         return mapOf(
@@ -606,16 +627,169 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
     }
 
     /**
-     * Queries Xiaomi Mi Fitness cloud device registry endpoints using the signed-in
-     * Xiaomi session to extract paired wearable 32-hex BLE Auth Keys (`encryptKey` /
-     * `auth_key` / `token`). Respects Android app sandboxing (no root required).
+     * Exchanges the saved Xiaomi `passToken` for a `sid=xiaomiio` session
+     * (`io_ssecurity` + `io_service_token`) so ENO can query Xiaomi IoT
+     * (`/home/device_list` with `getHuamiDevices=1` & `/v2/device/blt_get_beaconkey`)
+     * to extract paired Mi Smart Band 32-hex BLE Auth Keys.
+     */
+    private fun acquireXiaomiIoSession(
+        userId: String,
+        passToken: String,
+        cUserId: String,
+    ): Pair<String, String>? {
+        val cookies = mutableMapOf(
+            "deviceId" to getOrCreateDeviceId(),
+            "sdkVersion" to "3.9",
+            "passToken" to passToken,
+            "userId" to userId,
+        )
+        if (cUserId.isNotBlank()) cookies["cUserId"] = cUserId
+        val resp = httpGet(
+            "https://account.xiaomi.com/pass/serviceLogin?sid=xiaomiio&_json=true",
+            cookies,
+        )
+        val json = parseXiaomiJson(resp.body)
+        val code = json.optInt("code", -1)
+        val ssec = json.optString("ssecurity", "")
+        val loc = json.optString("location", "")
+        Log.d(TAG, "acquireXiaomiIoSession code=$code hasSsec=${ssec.isNotBlank()} hasLoc=${loc.isNotBlank()}")
+        if (code != 0 || ssec.isBlank() || loc.isBlank()) return null
+        val stsResp = httpGet(loc, resp.cookies)
+        val token = stsResp.cookies["serviceToken"] ?: return null
+        prefs.edit()
+            .putString("io_ssecurity", ssec)
+            .putString("io_service_token", token)
+            .apply()
+        return ssec to token
+    }
+
+    private fun iotRegionHost(region: String): String {
+        return when (region) {
+            "in" -> "https://i2.api.io.mi.com/app"
+            "cn" -> "https://api.io.mi.com/app"
+            "us" -> "https://us.api.io.mi.com/app"
+            "de" -> "https://de.api.io.mi.com/app"
+            "ru" -> "https://ru.api.io.mi.com/app"
+            else -> "https://sg.api.io.mi.com/app"
+        }
+    }
+
+    /** RC4 stream cipher with Xiaomi's standard 1024-byte keystream drop. */
+    private fun rc4Drop1024(key: ByteArray, input: ByteArray): ByteArray {
+        val s = IntArray(256) { it }
+        var j = 0
+        for (i in 0 until 256) {
+            j = (j + s[i] + (key[i % key.size].toInt() and 0xFF)) and 0xFF
+            val tmp = s[i]; s[i] = s[j]; s[j] = tmp
+        }
+        var i = 0
+        j = 0
+        // Drop first 1024 bytes of keystream
+        repeat(1024) {
+            i = (i + 1) and 0xFF
+            j = (j + s[i]) and 0xFF
+            val tmp = s[i]; s[i] = s[j]; s[j] = tmp
+        }
+        val out = ByteArray(input.size)
+        for (k in input.indices) {
+            i = (i + 1) and 0xFF
+            j = (j + s[i]) and 0xFF
+            val tmp = s[i]; s[i] = s[j]; s[j] = tmp
+            val ks = s[(s[i] + s[j]) and 0xFF]
+            out[k] = (input[k].toInt() xor ks).toByte()
+        }
+        return out
+    }
+
+    private fun generateEncSignature(
+        path: String,
+        method: String,
+        signedNonce: String,
+        params: Map<String, String>,
+    ): String {
+        val parts = mutableListOf(method.uppercase(Locale.ROOT), path)
+        for (k in params.keys.sorted()) {
+            parts.add("$k=${params[k]}")
+        }
+        parts.add(signedNonce)
+        val joined = parts.joinToString("&")
+        val sha1 = MessageDigest.getInstance("SHA-1").digest(joined.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(sha1, Base64.NO_WRAP)
+    }
+
+    private fun rc4XiaomiIoPost(
+        region: String,
+        path: String,
+        dataJson: String,
+        userId: String,
+        serviceToken: String,
+        ssecurity: String,
+    ): String {
+        val host = iotRegionHost(region)
+        val nonceRaw = ByteArray(12)
+        java.security.SecureRandom().nextBytes(nonceRaw)
+        val minVal = (System.currentTimeMillis() / 60_000L).toInt()
+        nonceRaw[8] = ((minVal ushr 24) and 0xFF).toByte()
+        nonceRaw[9] = ((minVal ushr 16) and 0xFF).toByte()
+        nonceRaw[10] = ((minVal ushr 8) and 0xFF).toByte()
+        nonceRaw[11] = (minVal and 0xFF).toByte()
+        val nonce = Base64.encodeToString(nonceRaw, Base64.NO_WRAP)
+        val signedNonce = generateSignedNonce(ssecurity, nonce)
+        val rc4Key = Base64.decode(signedNonce, Base64.DEFAULT)
+
+        val plainParams = linkedMapOf("data" to dataJson)
+        val rc4Hash = generateEncSignature(path, "POST", signedNonce, plainParams)
+        plainParams["rc4_hash__"] = rc4Hash
+
+        val encParams = linkedMapOf<String, String>()
+        for ((k, v) in plainParams) {
+            val enc = rc4Drop1024(rc4Key, v.toByteArray(Charsets.UTF_8))
+            encParams[k] = Base64.encodeToString(enc, Base64.NO_WRAP)
+        }
+        val sig = generateEncSignature(path, "POST", signedNonce, encParams)
+        encParams["signature"] = sig
+        encParams["ssecurity"] = ssecurity
+        encParams["_nonce"] = nonce
+
+        val conn = (URL("$host$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            doOutput = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("x-xiaomi-protocal-flag-cli", "PROTOCAL-HTTP2")
+            setRequestProperty("MIOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4")
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty(
+                "Cookie",
+                "userId=$userId; yetAnotherServiceToken=$serviceToken; serviceToken=$serviceToken; locale=en_GB; is_daylight=0; channel=MI_APP_STORE; PassportDeviceId=${getOrCreateDeviceId()}",
+            )
+        }
+        val encoded = encParams.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(encoded) }
+        val resp = readResp(conn, emptyMap())
+        val rawBody = resp.body.trim()
+        if (rawBody.startsWith("{")) return rawBody
+        return try {
+            val dec = rc4Drop1024(rc4Key, Base64.decode(rawBody, Base64.DEFAULT))
+            String(dec, Charsets.UTF_8)
+        } catch (_: Throwable) {
+            rawBody
+        }
+    }
+
+    /**
+     * Queries Xiaomi IoT Cloud (`sid=xiaomiio`, RC4-Drop-1024) using
+     * `/home/device_list` (`getHuamiDevices=1`) + `/v2/device/blt_get_beaconkey`
+     * to extract paired Mi Smart Band 32-hex BLE Auth Keys.
      */
     fun fetchBandAuthKeys(): Map<String, Any?> {
         val userId = prefs.getString("user_id", null)
-        val serviceToken = prefs.getString("service_token", null)
-        val ssecurity = prefs.getString("ssecurity", null)
         val region = prefs.getString("region", "in") ?: "in"
-        if (userId.isNullOrBlank() || serviceToken.isNullOrBlank() || ssecurity.isNullOrBlank()) {
+        if (userId.isNullOrBlank()) {
             return mapOf(
                 "ok" to false,
                 "keys" to emptyList<Map<String, String>>(),
@@ -623,76 +797,98 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
             )
         }
 
-        val host = regionHost(region)
-        val endpoints = listOf(
-            "/app/v1/home/get_devices" to """{"get_split_device":true,"support_smart_home":true}""",
-            "/app/v1/device/get_bind_list" to """{}""",
-            "/app/v1/wearable/list" to """{}""",
-        )
-
-        val found = linkedMapOf<String, Map<String, String>>()
-        val hexRegex = Regex("^[0-9a-fA-F]{32}$")
-
-        fun scanJsonForKeys(node: Any?, fallbackName: String = "Mi Band", fallbackMac: String = "") {
-            when (node) {
-                is JSONObject -> {
-                    val name = node.optString("name", "")
-                        .ifBlank { node.optString("model", "") }
-                        .ifBlank { fallbackName }
-                    val mac = node.optString("mac", "")
-                        .ifBlank { node.optString("did", "") }
-                        .ifBlank { fallbackMac }
-                    for (k in listOf("encryptKey", "encrypt_key", "authKey", "auth_key", "bleKey", "ble_key", "token")) {
-                        val v = node.optString(k, "").trim().replace("0x", "")
-                        if (hexRegex.matches(v)) {
-                            val lower = v.lowercase(Locale.ROOT)
-                            found[lower] = mapOf(
-                                "name" to name,
-                                "mac" to mac,
-                                "authKey" to lower,
-                            )
-                        }
-                    }
-                    // Some Mi Fitness responses pack detail JSON inside a string field ("detail" / "extra")
-                    for (strKey in listOf("detail", "extra", "device_info")) {
-                        val rawStr = node.optString(strKey, "")
-                        if (rawStr.startsWith("{") || rawStr.startsWith("[")) {
-                            runCatching {
-                                if (rawStr.startsWith("{")) scanJsonForKeys(JSONObject(rawStr), name, mac)
-                                else scanJsonForKeys(JSONArray(rawStr), name, mac)
-                            }
-                        }
-                    }
-                    val it = node.keys()
-                    while (it.hasNext()) {
-                        val key = it.next()
-                        val child = node.opt(key)
-                        if (child is JSONObject || child is JSONArray) {
-                            scanJsonForKeys(child, name, mac)
-                        }
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until node.length()) {
-                        scanJsonForKeys(node.opt(i), fallbackName, fallbackMac)
-                    }
+        var ioSsec = prefs.getString("io_ssecurity", null)
+        var ioToken = prefs.getString("io_service_token", null)
+        if (ioSsec.isNullOrBlank() || ioToken.isNullOrBlank()) {
+            val passToken = prefs.getString("pass_token", null).orEmpty()
+            val cUserId = prefs.getString("c_user_id", null).orEmpty()
+            if (passToken.isNotBlank()) {
+                val acquired = runCatching { acquireXiaomiIoSession(userId, passToken, cUserId) }.getOrNull()
+                if (acquired != null) {
+                    ioSsec = acquired.first
+                    ioToken = acquired.second
                 }
             }
         }
 
+        if (ioSsec.isNullOrBlank() || ioToken.isNullOrBlank()) {
+            return mapOf(
+                "ok" to false,
+                "keys" to emptyList<Map<String, String>>(),
+                "message" to "Sign out and sign in once more to Xiaomi Cloud below so ENO can capture the Xiaomi IoT (xiaomiio) session token for BLE key extraction.",
+            )
+        }
+
+        val regionsToTry = linkedSetOf(region, "in", "sg", "cn", "de", "us")
+        val found = linkedMapOf<String, Map<String, String>>()
+        val hexRegex = Regex("^[0-9a-fA-F]{32}$")
         var lastErr = ""
-        for ((path, payload) in endpoints) {
+
+        for (reg in regionsToTry) {
             try {
-                val body = signedHealthPost(host, path, payload, userId, serviceToken, ssecurity)
-                Log.d(TAG, "fetchBandAuthKeys $path len=${body.length}")
-                if (body.isNotBlank()) {
-                    val root = JSONObject(body)
-                    scanJsonForKeys(root)
-                    if (found.isNotEmpty()) break
+                val payload = """{"getVirtualModel":true,"getHuamiDevices":1,"get_split_device":false,"support_smart_home":true}"""
+                val body = rc4XiaomiIoPost(
+                    region = reg,
+                    path = "/home/device_list",
+                    dataJson = payload,
+                    userId = userId,
+                    serviceToken = ioToken,
+                    ssecurity = ioSsec,
+                )
+                Log.d(TAG, "xiaomiio /home/device_list ($reg) body=${body.take(260)}")
+                if (!body.trim().startsWith("{")) continue
+                val root = JSONObject(body)
+                if (root.optInt("code", -1) != 0) continue
+                val list = root.optJSONObject("result")?.optJSONArray("list") ?: continue
+
+                for (i in 0 until list.length()) {
+                    val dev = list.optJSONObject(i) ?: continue
+                    val name = dev.optString("name", "Mi Band")
+                    val mac = dev.optString("mac", "")
+                    val did = dev.optString("did", "")
+                    val model = dev.optString("model", "")
+
+                    // 1. Check direct token / extra.ble_key / encryptKey on the device object
+                    val directCandidates = mutableListOf(
+                        dev.optString("token", ""),
+                        dev.optJSONObject("extra")?.optString("ble_key", "") ?: "",
+                        dev.optJSONObject("extra")?.optString("encryptKey", "") ?: "",
+                    )
+                    // 2. Also query /v2/device/blt_get_beaconkey for BLE wearables / bands
+                    if (did.isNotBlank() && (did.startsWith("blt.") || model.contains("band", true) || model.contains("wear", true) || model.contains("watch", true))) {
+                        runCatching {
+                            val bkBody = rc4XiaomiIoPost(
+                                region = reg,
+                                path = "/v2/device/blt_get_beaconkey",
+                                dataJson = """{"did":"$did","pdid":1}""",
+                                userId = userId,
+                                serviceToken = ioToken,
+                                ssecurity = ioSsec,
+                            )
+                            Log.d(TAG, "blt_get_beaconkey ($did): ${bkBody.take(180)}")
+                            if (bkBody.trim().startsWith("{")) {
+                                val bk = JSONObject(bkBody).optJSONObject("result")?.optString("beaconkey", "") ?: ""
+                                if (bk.isNotBlank()) directCandidates.add(0, bk)
+                            }
+                        }
+                    }
+
+                    for (cand in directCandidates) {
+                        val clean = cand.trim().replace("0x", "").lowercase(Locale.ROOT)
+                        if (hexRegex.matches(clean)) {
+                            found[clean] = mapOf(
+                                "name" to "$name ($model)".trim(),
+                                "mac" to mac,
+                                "authKey" to clean,
+                            )
+                            break
+                        }
+                    }
                 }
+                if (found.isNotEmpty()) break
             } catch (t: Throwable) {
                 lastErr = t.message ?: t.javaClass.simpleName
-                Log.w(TAG, "fetchBandAuthKeys $path failed: $lastErr")
+                Log.w(TAG, "xiaomiio ($reg) failed: $lastErr")
             }
         }
 
@@ -702,16 +898,16 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
                 "ok" to true,
                 "keys" to list,
                 "authKey" to list.first()["authKey"],
-                "message" to "Extracted ${list.size} Mi Band Auth Key(s) from your Xiaomi account!",
+                "message" to "Extracted ${list.size} BLE Auth Key(s) (${list.first()["name"]})!",
             )
         } else {
             mapOf(
                 "ok" to false,
                 "keys" to emptyList<Map<String, String>>(),
                 "message" to if (lastErr.isNotBlank()) {
-                    "Could not fetch Auth Key from Xiaomi Cloud ($lastErr)."
+                    "Xiaomi IoT key lookup failed ($lastErr)."
                 } else {
-                    "No 32-hex BLE Auth Key returned on region '$region'. Try switching region (in/sg/cn) or signing in again."
+                    "No Mi Band BLE key found under Xiaomi IoT across regions. If your band was paired in Zepp Life/Huami, use huami-token on Mac."
                 },
             )
         }
