@@ -352,6 +352,18 @@ class EnoAndroidTools(private val activity: Activity) {
                     "blePairNewKey" -> {
                         safeSuccess(result, bleManager.pairNewAuthKey())
                     }
+                    "xiaomiFetchAuthKey" -> {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                xiaomiClient.fetchBandAuthKeys()
+                            }
+                            val extracted = (res["authKey"] as? String)?.trim().orEmpty()
+                            if (extracted.length == 32) {
+                                bleManager.saveAuthKey(extracted)
+                            }
+                            safeSuccess(result, res)
+                        }
+                    }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
                     "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())
                     "bleSyncHistory" -> {

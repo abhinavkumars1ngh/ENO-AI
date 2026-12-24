@@ -605,6 +605,118 @@ class EnoXiaomiCloudClient private constructor(appContext: Context) {
         }
     }
 
+    /**
+     * Queries Xiaomi Mi Fitness cloud device registry endpoints using the signed-in
+     * Xiaomi session to extract paired wearable 32-hex BLE Auth Keys (`encryptKey` /
+     * `auth_key` / `token`). Respects Android app sandboxing (no root required).
+     */
+    fun fetchBandAuthKeys(): Map<String, Any?> {
+        val userId = prefs.getString("user_id", null)
+        val serviceToken = prefs.getString("service_token", null)
+        val ssecurity = prefs.getString("ssecurity", null)
+        val region = prefs.getString("region", "in") ?: "in"
+        if (userId.isNullOrBlank() || serviceToken.isNullOrBlank() || ssecurity.isNullOrBlank()) {
+            return mapOf(
+                "ok" to false,
+                "keys" to emptyList<Map<String, String>>(),
+                "message" to "Sign in to Xiaomi Cloud below first so ENO can pull your band's 32-hex Auth Key from your Xiaomi account.",
+            )
+        }
+
+        val host = regionHost(region)
+        val endpoints = listOf(
+            "/app/v1/home/get_devices" to """{"get_split_device":true,"support_smart_home":true}""",
+            "/app/v1/device/get_bind_list" to """{}""",
+            "/app/v1/wearable/list" to """{}""",
+        )
+
+        val found = linkedMapOf<String, Map<String, String>>()
+        val hexRegex = Regex("^[0-9a-fA-F]{32}$")
+
+        fun scanJsonForKeys(node: Any?, fallbackName: String = "Mi Band", fallbackMac: String = "") {
+            when (node) {
+                is JSONObject -> {
+                    val name = node.optString("name", "")
+                        .ifBlank { node.optString("model", "") }
+                        .ifBlank { fallbackName }
+                    val mac = node.optString("mac", "")
+                        .ifBlank { node.optString("did", "") }
+                        .ifBlank { fallbackMac }
+                    for (k in listOf("encryptKey", "encrypt_key", "authKey", "auth_key", "bleKey", "ble_key", "token")) {
+                        val v = node.optString(k, "").trim().replace("0x", "")
+                        if (hexRegex.matches(v)) {
+                            val lower = v.lowercase(Locale.ROOT)
+                            found[lower] = mapOf(
+                                "name" to name,
+                                "mac" to mac,
+                                "authKey" to lower,
+                            )
+                        }
+                    }
+                    // Some Mi Fitness responses pack detail JSON inside a string field ("detail" / "extra")
+                    for (strKey in listOf("detail", "extra", "device_info")) {
+                        val rawStr = node.optString(strKey, "")
+                        if (rawStr.startsWith("{") || rawStr.startsWith("[")) {
+                            runCatching {
+                                if (rawStr.startsWith("{")) scanJsonForKeys(JSONObject(rawStr), name, mac)
+                                else scanJsonForKeys(JSONArray(rawStr), name, mac)
+                            }
+                        }
+                    }
+                    val it = node.keys()
+                    while (it.hasNext()) {
+                        val key = it.next()
+                        val child = node.opt(key)
+                        if (child is JSONObject || child is JSONArray) {
+                            scanJsonForKeys(child, name, mac)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        scanJsonForKeys(node.opt(i), fallbackName, fallbackMac)
+                    }
+                }
+            }
+        }
+
+        var lastErr = ""
+        for ((path, payload) in endpoints) {
+            try {
+                val body = signedHealthPost(host, path, payload, userId, serviceToken, ssecurity)
+                Log.d(TAG, "fetchBandAuthKeys $path len=${body.length}")
+                if (body.isNotBlank()) {
+                    val root = JSONObject(body)
+                    scanJsonForKeys(root)
+                    if (found.isNotEmpty()) break
+                }
+            } catch (t: Throwable) {
+                lastErr = t.message ?: t.javaClass.simpleName
+                Log.w(TAG, "fetchBandAuthKeys $path failed: $lastErr")
+            }
+        }
+
+        val list = found.values.toList()
+        return if (list.isNotEmpty()) {
+            mapOf(
+                "ok" to true,
+                "keys" to list,
+                "authKey" to list.first()["authKey"],
+                "message" to "Extracted ${list.size} Mi Band Auth Key(s) from your Xiaomi account!",
+            )
+        } else {
+            mapOf(
+                "ok" to false,
+                "keys" to emptyList<Map<String, String>>(),
+                "message" to if (lastErr.isNotBlank()) {
+                    "Could not fetch Auth Key from Xiaomi Cloud ($lastErr)."
+                } else {
+                    "No 32-hex BLE Auth Key returned on region '$region'. Try switching region (in/sg/cn) or signing in again."
+                },
+            )
+        }
+    }
+
     fun disconnect() {
         prefs.edit().clear().apply()
         lastAuthCookies = emptyMap()

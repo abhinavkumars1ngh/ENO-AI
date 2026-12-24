@@ -1876,11 +1876,23 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: _bleAuthKeyCtrl,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     isDense: true,
                     labelText: 'Xiaomi 16-byte BLE Auth Key',
                     hintText: '32 hex characters (e.g. a1b2c3...)',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: 'Copy Auth Key',
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      onPressed: () {
+                        final k = _bleAuthKeyCtrl.text.trim();
+                        if (k.isEmpty) return;
+                        Clipboard.setData(ClipboardData(text: k));
+                        setState(() {
+                          _bleMessage = 'Copied Auth Key to clipboard.';
+                        });
+                      },
+                    ),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1920,6 +1932,40 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                             },
                       icon: const Icon(Icons.lock_open_rounded, size: 16),
                       label: const Text('Unlock Band Now'),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _bleBusy
+                          ? null
+                          : () async {
+                              setState(() {
+                                _bleBusy = true;
+                                _bleMessage =
+                                    'Extracting band Auth Key from your Xiaomi account...';
+                              });
+                              final res = await _androidToolsChannel
+                                  .invokeMapMethod<String, dynamic>(
+                                    'xiaomiFetchAuthKey',
+                                  )
+                                  .catchError((_) => null);
+                              if (!mounted) return;
+                              final extracted = '${res?['authKey'] ?? ''}'.trim();
+                              setState(() {
+                                _bleBusy = false;
+                                if (extracted.length == 32) {
+                                  _bleAuthKeyCtrl.text = extracted;
+                                }
+                                _bleMessage =
+                                    '${res?['message'] ?? 'Could not extract Auth Key.'}';
+                              });
+                              if (extracted.length == 32) {
+                                await Future<void>.delayed(
+                                  const Duration(milliseconds: 2200),
+                                );
+                                if (mounted) await _load();
+                              }
+                            },
+                      icon: const Icon(Icons.vpn_key_rounded, size: 16),
+                      label: const Text('Extract from Xiaomi'),
                     ),
                     if (bleConnected)
                       OutlinedButton.icon(
