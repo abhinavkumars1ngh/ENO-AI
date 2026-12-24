@@ -1836,16 +1836,115 @@ class _AndroidHealthSheetState extends State<AndroidHealthSheet> {
                   ),
                 ],
               ),
-              if (_showBleKeyField) ...[
-                const SizedBox(height: 8),
+              if (bleConnected &&
+                  ble['authRequired'] == true &&
+                  ble['authenticated'] != true) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Colors.amber.shade700.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Band Firmware Locked (AES-128 Auth Key Needed)',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'On a phone without Mi Fitness, Mi Band firmware locks Heart Rate & Sleep history until you enter your 32-hex Auth Key below (or tap Pair Reset Band if the band was factory-reset).',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_showBleKeyField ||
+                  (bleConnected &&
+                      ble['authRequired'] == true &&
+                      ble['authenticated'] != true)) ...[
+                const SizedBox(height: 10),
                 TextField(
                   controller: _bleAuthKeyCtrl,
                   decoration: const InputDecoration(
                     isDense: true,
-                    labelText: 'Xiaomi 16-byte BLE Auth Key (optional)',
-                    hintText: '32 hex characters',
+                    labelText: 'Xiaomi 16-byte BLE Auth Key',
+                    hintText: '32 hex characters (e.g. a1b2c3...)',
                     border: OutlineInputBorder(),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _bleBusy
+                          ? null
+                          : () async {
+                              final key = _bleAuthKeyCtrl.text
+                                  .trim()
+                                  .replaceAll('0x', '')
+                                  .replaceAll(' ', '');
+                              if (key.length != 32) {
+                                setState(() {
+                                  _bleMessage =
+                                      'Auth Key must be exactly 32 hex characters.';
+                                });
+                                return;
+                              }
+                              await _androidToolsChannel
+                                  .invokeMethod<bool>('bleSaveAuthKey', {
+                                    'authKey': key,
+                                  })
+                                  .catchError((_) => false);
+                              if (!mounted) return;
+                              setState(() {
+                                _bleMessage =
+                                    'Authenticating band with AES-128 key & unlocking HR + 14d history...';
+                              });
+                              await Future<void>.delayed(
+                                const Duration(milliseconds: 2200),
+                              );
+                              if (mounted) await _load();
+                            },
+                      icon: const Icon(Icons.lock_open_rounded, size: 16),
+                      label: const Text('Unlock Band Now'),
+                    ),
+                    if (bleConnected)
+                      OutlinedButton.icon(
+                        onPressed: _bleBusy
+                            ? null
+                            : () async {
+                                final res = await _androidToolsChannel
+                                    .invokeMapMethod<String, dynamic>(
+                                      'blePairNewKey',
+                                    )
+                                    .catchError((_) => null);
+                                if (!mounted) return;
+                                setState(() {
+                                  final newKey = '${res?['authKey'] ?? ''}';
+                                  if (newKey.length == 32) {
+                                    _bleAuthKeyCtrl.text = newKey;
+                                  }
+                                  _bleMessage =
+                                      '${res?['message'] ?? 'Sent standalone pairing request to band.'}';
+                                });
+                              },
+                        icon: const Icon(Icons.watch_rounded, size: 16),
+                        label: const Text('Pair Reset Band'),
+                      ),
+                  ],
                 ),
               ],
               if (_bleDevices.isNotEmpty) ...[

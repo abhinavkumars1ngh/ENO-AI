@@ -347,8 +347,10 @@ class EnoAndroidTools(private val activity: Activity) {
                     }
                     "bleSaveAuthKey" -> {
                         val key = call.argument<String>("authKey") ?: ""
-                        bleManager.saveAuthKey(key)
-                        safeSuccess(result, true)
+                        safeSuccess(result, bleManager.saveAuthKey(key))
+                    }
+                    "blePairNewKey" -> {
+                        safeSuccess(result, bleManager.pairNewAuthKey())
                     }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
                     "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())

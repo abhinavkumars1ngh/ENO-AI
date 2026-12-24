@@ -97,6 +97,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var deviceAddress: String = prefs.getString("device_address", "") ?: ""
     @Volatile private var authKeyHex: String = prefs.getString("auth_key", "") ?: ""
     @Volatile private var bleAuthenticated: Boolean = false
+    @Volatile private var authRequired: Boolean = false
 
     @Volatile private var heartRateBpm: Int? = null
     @Volatile private var heartRateAt: String? = null
@@ -126,6 +127,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
     @Volatile private var historySamplesReceived: Int = 0
     @Volatile private var historyChunksRemaining: Int = 0
     private val historyRawPackets = mutableListOf<ByteArray>()
+    private var historyTimeoutRunnable: Runnable? = null
+    private var hrKeepAliveRunnable: Runnable? = null
 
     private val discoveredDevices = ConcurrentHashMap<String, Map<String, Any?>>()
     private var activeScanCallback: ScanCallback? = null
@@ -403,13 +406,57 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         }
     }
 
-    fun saveAuthKey(key: String) {
+    fun saveAuthKey(key: String): Boolean {
         authKeyHex = key.trim().replace("0x", "").replace(" ", "")
         prefs.edit().putString("auth_key", authKeyHex).apply()
         val g = gatt
         if (g != null && state == "connected" && authKeyHex.length == 32) {
+            authRequired = false
             startHuamiAuth(g)
+            return true
         }
+        return false
+    }
+
+    /**
+     * Generates a fresh 16-byte AES key and sends the Huami first-time pairing
+     * handshake (`0x01, 0x00, <16-byte key>`) to 0xFEE1/00000009.
+     * Works on factory-reset / unpaired Mi Smart Bands so ENO can pair 100%
+     * standalone without Mi Fitness! (User taps checkmark on the band screen.)
+     */
+    @SuppressLint("MissingPermission")
+    fun pairNewAuthKey(): Map<String, Any?> {
+        val g = gatt
+        if (g == null || state != "connected") {
+            return mapOf("ok" to false, "message" to "Connect to your band first before pairing.")
+        }
+        val authSvc = g.getService(UUID_MI_BAND_SERVICE_2)
+        val authCh = authSvc?.getCharacteristic(UUID_MI_AUTH)
+            ?: return mapOf("ok" to false, "message" to "This band does not expose the Huami Auth service (0xFEE1).")
+
+        val keyBytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(keyBytes)
+        authKeyHex = keyBytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("auth_key", authKeyHex).apply()
+
+        val payload = ByteArray(18)
+        payload[0] = 0x01
+        payload[1] = 0x00
+        System.arraycopy(keyBytes, 0, payload, 2, 16)
+
+        authRequired = false
+        protocolNote = "Pairing request sent — tap the checkmark (✓) on your band if prompted!"
+        Log.d(TAG, "Sending Huami 0x01,0x00 standalone pairing key (${authKeyHex.take(6)}...)")
+        synchronized(opQueue) {
+            opQueue.add(GattOp.EnableNotify(authCh))
+            opQueue.add(GattOp.Write(authCh, payload, noResponse = true))
+        }
+        if (!opInFlight) nextOp(g)
+        return mapOf(
+            "ok" to true,
+            "authKey" to authKeyHex,
+            "message" to protocolNote,
+        )
     }
 
     fun disconnect(forget: Boolean = false) {
@@ -422,8 +469,11 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             opQueue.clear()
             opInFlight = false
         }
+        cancelHistoryWatchdog()
+        stopHrKeepAlive()
         historyFetching = false
         bleAuthenticated = false
+        authRequired = false
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -473,8 +523,57 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             }
         }
         if (!opInFlight) nextOp(g)
+        startHrKeepAlive(g)
         protocolNote = "Triggered live Heart Rate sensor on $deviceName..."
         return true
+    }
+
+    private fun startHrKeepAlive(g: BluetoothGatt) {
+        stopHrKeepAlive()
+        val task = object : Runnable {
+            @SuppressLint("MissingPermission")
+            override fun run() {
+                if (gatt !== g || state != "connected") return
+                val hrCtrl = g.getService(UUID_HR_SERVICE)?.getCharacteristic(UUID_HR_CONTROL_POINT)
+                if (hrCtrl != null) {
+                    synchronized(opQueue) {
+                        opQueue.add(GattOp.Write(hrCtrl, byteArrayOf(0x16)))
+                    }
+                    if (!opInFlight) nextOp(g)
+                }
+                mainHandler.postDelayed(this, 12_000L)
+            }
+        }
+        hrKeepAliveRunnable = task
+        mainHandler.postDelayed(task, 12_000L)
+    }
+
+    private fun stopHrKeepAlive() {
+        hrKeepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
+        hrKeepAliveRunnable = null
+    }
+
+    private fun armHistoryWatchdog() {
+        cancelHistoryWatchdog()
+        val task = Runnable {
+            if (historyFetching && historyExpectedSamples == 0) {
+                historyFetching = false
+                if (!bleAuthenticated) {
+                    authRequired = true
+                    protocolNote = "Band firmware locked HR & history (AES-128 Auth Key required on phones without Mi Fitness)."
+                } else {
+                    protocolNote = "Band did not respond to history request. Try Sync Band History again."
+                }
+                Log.w(TAG, "History fetch timed out (authRequired=$authRequired)")
+            }
+        }
+        historyTimeoutRunnable = task
+        mainHandler.postDelayed(task, 8_000L)
+    }
+
+    private fun cancelHistoryWatchdog() {
+        historyTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        historyTimeoutRunnable = null
     }
 
     @SuppressLint("MissingPermission")
@@ -524,6 +623,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             opQueue.add(GattOp.EnableNotify(actData))
             opQueue.add(GattOp.Write(fetchCtrl, cmd))
         }
+        armHistoryWatchdog()
         if (!opInFlight) nextOp(g)
         return true
     }
@@ -873,7 +973,18 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         val cmd = bytes[1].toInt() and 0xFF
         val status = bytes[2].toInt() and 0xFF
         Log.d(TAG, "Huami Auth response cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
-        if (cmd == 0x02 && status == 0x01 && bytes.size >= 19) {
+        if (cmd == 0x01 && status == 0x01) {
+            // Standalone key accepted on band! Request random challenge immediately.
+            protocolNote = "Band accepted new pairing key! Completing AES-128 handshake..."
+            val authCh = g.getService(UUID_MI_BAND_SERVICE_2)?.getCharacteristic(UUID_MI_AUTH) ?: return
+            synchronized(opQueue) {
+                opQueue.add(GattOp.Write(authCh, byteArrayOf(0x02, 0x00), noResponse = true))
+            }
+            if (!opInFlight) nextOp(g)
+        } else if (cmd == 0x01) {
+            authRequired = true
+            protocolNote = "Band is already paired to another phone/Mi Fitness. Enter its 32-hex Auth Key (or reset band to pair fresh)."
+        } else if (cmd == 0x02 && status == 0x01 && bytes.size >= 19) {
             val challenge = bytes.copyOfRange(3, 19)
             val keyBytes = hexToBytes(authKeyHex) ?: return
             try {
@@ -894,12 +1005,15 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             }
         } else if (cmd == 0x03 && status == 0x01) {
             bleAuthenticated = true
-            protocolNote = "Authenticated with $deviceName! Fetching sleep, HR & steps history..."
+            authRequired = false
+            protocolNote = "Unlocked $deviceName via AES-128! Syncing live HR + 14-day sleep & steps..."
             Log.d(TAG, "Huami AES-128-ECB Auth SUCCEEDED!")
             enqueueStandardReads(g)
+            triggerHeartRateNow()
             syncBandHistory(days = 14)
         } else if (cmd == 0x03) {
             bleAuthenticated = false
+            authRequired = true
             protocolNote = "Mi Band Auth Key rejected (status 0x${status.toString(16)}). Check your 32-hex Auth Key."
         }
     }
@@ -912,6 +1026,8 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
         Log.d(TAG, "Huami FetchControl cmd=0x${cmd.toString(16)} status=0x${status.toString(16)} len=${bytes.size}")
         when {
             cmd == 0x01 && status == 0x01 && bytes.size >= 15 -> {
+                cancelHistoryWatchdog()
+                authRequired = false
                 synchronized(historyRawPackets) { historyRawPackets.clear() }
                 historySamplesReceived = 0
                 val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -955,8 +1071,10 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
                 }
             }
             status == 0x04 -> {
+                cancelHistoryWatchdog()
                 historyFetching = false
-                protocolNote = "Band requires Auth Key (0xFEE1) to unlock sleep & HR history. Live HR (0x180D) still works!"
+                authRequired = true
+                protocolNote = "Band firmware locked HR & history (AES-128 Auth Key required on phones without Mi Fitness)."
             }
         }
     }
@@ -1410,6 +1528,7 @@ class EnoBleFitnessManager private constructor(private val appContext: Context) 
             "state" to state,
             "connected" to (state == "connected"),
             "authenticated" to bleAuthenticated,
+            "authRequired" to authRequired,
             "historyFetching" to historyFetching,
             "historySamplesReceived" to historySamplesReceived,
             "deviceName" to deviceName,
