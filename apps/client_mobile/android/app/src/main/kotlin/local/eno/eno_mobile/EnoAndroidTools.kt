@@ -364,6 +364,16 @@ class EnoAndroidTools(private val activity: Activity) {
                             safeSuccess(result, res)
                         }
                     }
+                    "getIslandPosition" -> {
+                        safeSuccess(result, EnoFloatingOverlayService.getSavedPosition(activity))
+                    }
+                    "setIslandPosition" -> {
+                        val useCustom = call.argument<Boolean>("useCustom") ?: true
+                        val xDp = (call.argument<Number>("offsetXDp") ?: 0.0).toFloat()
+                        val yDp = (call.argument<Number>("offsetYDp") ?: 10.0).toFloat()
+                        EnoFloatingOverlayService.savePosition(activity, useCustom, xDp, yDp)
+                        safeSuccess(result, EnoFloatingOverlayService.getSavedPosition(activity))
+                    }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
                     "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())
                     "bleSyncHistory" -> {

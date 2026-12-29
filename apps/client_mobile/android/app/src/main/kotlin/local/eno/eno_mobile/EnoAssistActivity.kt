@@ -96,6 +96,11 @@ class EnoAssistActivity : FlutterActivity() {
     }
 
     private fun computeCutoutTopY(compact: Boolean): Int {
+        val prefs = getSharedPreferences(EnoFloatingOverlayService.PREFS_ISLAND, MODE_PRIVATE)
+        if (prefs.getBoolean(EnoFloatingOverlayService.KEY_USE_CUSTOM, false)) {
+            return dp(prefs.getFloat(EnoFloatingOverlayService.KEY_OFFSET_Y_DP, 10f))
+                .coerceIn(0, (resources.displayMetrics.heightPixels * 0.45f).toInt())
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val insets = windowManager.currentWindowMetrics.windowInsets
@@ -146,9 +151,15 @@ class EnoAssistActivity : FlutterActivity() {
         Log.d(TAG, "applyWindowBounds: ${widthDp.toInt()}x${heightDp.toInt()}dp compact=$compact focusable=$focusable")
 
         val lp = window.attributes
+        val prefs = getSharedPreferences(EnoFloatingOverlayService.PREFS_ISLAND, MODE_PRIVATE)
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         lp.width = targetW
         lp.height = targetH
+        lp.x = if (prefs.getBoolean(EnoFloatingOverlayService.KEY_USE_CUSTOM, false)) {
+            dp(prefs.getFloat(EnoFloatingOverlayService.KEY_OFFSET_X_DP, 0f))
+        } else {
+            0
+        }
         lp.y = computeCutoutTopY(compact)
         lp.dimAmount = 0f
 

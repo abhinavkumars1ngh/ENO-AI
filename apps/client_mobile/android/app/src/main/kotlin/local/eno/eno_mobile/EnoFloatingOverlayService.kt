@@ -59,6 +59,10 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         private const val CHANNEL_ID = "eno_floating_companion"
         private const val NOTIF_ID = 4912
         private const val ACTION_STOP = "local.eno.eno_mobile.STOP_FLOATING_OVERLAY"
+        const val PREFS_ISLAND = "eno_island_prefs"
+        const val KEY_USE_CUSTOM = "island_use_custom_pos"
+        const val KEY_OFFSET_X_DP = "island_offset_x_dp"
+        const val KEY_OFFSET_Y_DP = "island_offset_y_dp"
 
         @Volatile
         private var activeInstance: EnoFloatingOverlayService? = null
@@ -87,6 +91,29 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
 
         fun updateSharedPose(pose: String, bubble: String) {
             activeInstance?.applyPoseFromApp(pose, bubble)
+        }
+
+        fun refreshPositionFromPrefs() {
+            activeInstance?.applySavedPositionNow()
+        }
+
+        fun getSavedPosition(context: Context): Map<String, Any> {
+            val p = context.getSharedPreferences(PREFS_ISLAND, Context.MODE_PRIVATE)
+            return mapOf(
+                "useCustom" to p.getBoolean(KEY_USE_CUSTOM, false),
+                "offsetXDp" to p.getFloat(KEY_OFFSET_X_DP, 0f).toDouble(),
+                "offsetYDp" to p.getFloat(KEY_OFFSET_Y_DP, 10f).toDouble(),
+            )
+        }
+
+        fun savePosition(context: Context, useCustom: Boolean, offsetXDp: Float, offsetYDp: Float) {
+            context.getSharedPreferences(PREFS_ISLAND, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_USE_CUSTOM, useCustom)
+                .putFloat(KEY_OFFSET_X_DP, offsetXDp.coerceIn(-160f, 160f))
+                .putFloat(KEY_OFFSET_Y_DP, offsetYDp.coerceIn(0f, 180f))
+                .apply()
+            refreshPositionFromPrefs()
         }
     }
 
@@ -200,6 +227,11 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
      *  Quick Settings shade intercepts touches inside the status bar strip, so
      *  we anchor just below the status bar where taps & drags work reliably. */
     private fun computeCutoutTopY(): Int {
+        val prefs = getSharedPreferences(PREFS_ISLAND, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_USE_CUSTOM, false)) {
+            return (prefs.getFloat(KEY_OFFSET_Y_DP, 10f) * resources.displayMetrics.density).toInt()
+                .coerceIn(0, resources.displayMetrics.heightPixels - dp(80))
+        }
         var safeTop = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -222,11 +254,31 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
         return if (isSplitTopShadeOem()) dp(46) else dp(8)
     }
 
+    private fun computeInitialX(): Int {
+        val prefs = getSharedPreferences(PREFS_ISLAND, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_USE_CUSTOM, false)) {
+            return (prefs.getFloat(KEY_OFFSET_X_DP, 0f) * resources.displayMetrics.density).toInt()
+        }
+        return 0
+    }
+
+    private fun applySavedPositionNow() {
+        rootView?.post {
+            val lp = params ?: return@post
+            val container = rootView ?: return@post
+            lp.x = computeInitialX()
+            lp.y = computeCutoutTopY()
+            try {
+                windowManager.updateViewLayout(container, lp)
+            } catch (_: Throwable) {}
+        }
+    }
+
     private fun repositionAroundCutout() {
         val lp = params ?: return
         val container = rootView ?: return
         if (!userDraggedHorizontally) {
-            lp.x = 0
+            lp.x = computeInitialX()
         }
         lp.y = computeCutoutTopY()
         try {
@@ -348,7 +400,7 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
+            x = computeInitialX()
             y = computeCutoutTopY()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
@@ -410,6 +462,15 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         if (expanded) collapseIsland() else expandIsland()
+                    } else {
+                        // Persist dragged position so Dynamic Island stays where the user placed it!
+                        val d = resources.displayMetrics.density.coerceAtLeast(1f)
+                        savePosition(
+                            this,
+                            useCustom = true,
+                            offsetXDp = lp.x / d,
+                            offsetYDp = lp.y / d,
+                        )
                     }
                     true
                 }

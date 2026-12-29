@@ -8,7 +8,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'android_hub_sheets.dart';
 import 'eno_folder_menu.dart';
-import 'eno_theme.dart';
+import 'eno_unified_settings.dart';
 import 'calendar_intent.dart';
 import 'cloud.dart';
 import 'camera_sheet.dart';
@@ -23,7 +23,6 @@ import 'local_settings.dart';
 import 'mascot/eno_space_page.dart';
 import 'mascot/floating_companion.dart';
 import 'mascot/mascot_engine.dart';
-import 'mascot/mascot_settings_page.dart';
 import 'planner_page.dart';
 
 const _personas = ['Lewis', 'Lucy'];
@@ -1428,6 +1427,66 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       }
     }
 
+    void openUnifiedSettings({
+      EnoSettingsSection initialSection = EnoSettingsSection.general,
+    }) {
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => EnoUnifiedSettingsPage(
+            activeMode: activeMode,
+            persona: persona,
+            mode: mode,
+            speakChatReplies: speakChatReplies,
+            initialSection: initialSection,
+            onSelectEngine: _switchMode,
+            onOpenCloudSettings: _settings,
+            onOpenLocalSettings: _openLocalSettings,
+            onOpenInPhoneSettings: _openInPhoneSettings,
+            onUpdateVoicePrefs: ({
+              String? persona,
+              String? mode,
+              bool? speakChatReplies,
+            }) async {
+              setState(() {
+                if (persona != null) this.persona = persona;
+                if (mode != null) this.mode = mode;
+                if (speakChatReplies != null) {
+                  this.speakChatReplies = speakChatReplies;
+                }
+              });
+              MascotEngine.instance.setPersona(this.persona);
+              try {
+                await storage.write(
+                  key: settingsKey,
+                  value: jsonEncode({
+                    'provider': provider.name,
+                    'key': keyValue,
+                    'model': model,
+                    'persona': this.persona,
+                    'mode': this.mode,
+                    'spoken': this.speakChatReplies,
+                  }),
+                );
+              } catch (_) {}
+            },
+            onOpenWellbeing: () => unawaited(openWellbeing()),
+            onOpenPlanner: () => unawaited(openPlanner()),
+            onOpenBearHome: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => EnoSpacePage(
+                  onStartVoice: () => _dictate(),
+                  onOpenCamera: () => _offerPhoto(input.text.trim()),
+                  onOpenPlanner: defaultTargetPlatform == TargetPlatform.android
+                      ? () => unawaited(openPlanner())
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     void openFolderMenu() {
       unawaited(
         showEnoFolderPopup(
@@ -1473,33 +1532,11 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
               ),
             ),
             EnoFolderItem(
-              label: 'Companion',
-              icon: Icons.auto_awesome_rounded,
-              tint: const Color(0xFF9C89E8),
-              enabled: ready && !busy,
-              onTap: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(builder: (_) => const MascotSettingsPage()),
-              ),
-            ),
-            EnoFolderItem(
-              label: 'Themes',
-              icon: Icons.palette_rounded,
-              tint: const Color(0xFFE07A8C),
-              onTap: () => showEnoThemePickerSheet(context),
-            ),
-            EnoFolderItem(
-              label: 'Local Mac',
-              icon: Icons.desktop_mac_rounded,
-              tint: const Color(0xFF5D92A8),
-              enabled: ready && !busy,
-              onTap: _openLocalSettings,
-            ),
-            EnoFolderItem(
               label: 'Settings',
               icon: Icons.tune_rounded,
               tint: const Color(0xFF3E7A65),
               enabled: ready && !busy,
-              onTap: _settings,
+              onTap: () => openUnifiedSettings(),
             ),
             EnoFolderItem(
               label: 'Clear Chat',
