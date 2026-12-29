@@ -8,11 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -42,13 +47,14 @@ import java.util.Locale
  * Speaking with Lewis/Lucy British TTS) 100% WITHOUT launching any foreground
  * Activity — so ColorOS 16 NEVER hides or demotes the punch-hole Live Alert capsule!
  */
-class EnoLiveAlertVoiceService : Service() {
+class EnoLiveAlertVoiceService : Service(), SensorEventListener {
 
     companion object {
         private const val TAG = "ENO_LIVE_VOICE"
         const val ACTION_PIN = "local.eno.eno_mobile.LIVE_ALERT_PIN"
         const val ACTION_START_LISTEN = "local.eno.eno_mobile.LIVE_ALERT_START_LISTEN"
         const val ACTION_SUBMIT_TEXT = "local.eno.eno_mobile.LIVE_ALERT_SUBMIT_TEXT"
+        const val ACTION_PET_BEAR = "local.eno.eno_mobile.LIVE_ALERT_PET_BEAR"
         const val ACTION_STOP_TURN = "local.eno.eno_mobile.LIVE_ALERT_STOP_TURN"
         const val ACTION_SHUTDOWN = "local.eno.eno_mobile.LIVE_ALERT_SHUTDOWN"
 
@@ -103,11 +109,122 @@ class EnoLiveAlertVoiceService : Service() {
     private var silenceSubmitRunnable: Runnable? = null
     private var lastRmsPushMs = 0L
 
+    // Gyro + accelerometer reactive bear physics inside the Live Alert bubble
+    private var sensorManager: SensorManager? = null
+    private var powerManager: PowerManager? = null
+    private var gravX = 0f
+    private var gravY = 9.8f
+    private var lastSentTilt = 0f
+    private var lastSentShiftX = 0f
+    private var lastSensorPushMs = 0L
+    private var lastBurstUntilMs = 0L
+    private var activeBurst = ""
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         initTts()
+        powerManager = getSystemService(PowerManager::class.java)
+        sensorManager = getSystemService(SensorManager::class.java)
+        registerBearMotionSensors()
+    }
+
+    private fun registerBearMotionSensors() {
+        val sm = sensorManager ?: return
+        try {
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            }
+            sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Motion sensor registration skipped: ${t.message}")
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (powerManager?.isInteractive == false) return
+        val now = System.currentTimeMillis()
+        when (event.sensor.type) {
+            Sensor.TYPE_ACCELEROMETER -> {
+                val ax = event.values[0]
+                val ay = event.values[1]
+                val az = event.values[2]
+                // Low-pass filter gravity vector
+                gravX = gravX * 0.78f + ax * 0.22f
+                gravY = gravY * 0.78f + ay * 0.22f
+
+                // Linear acceleration spike -> deliberate shake / toss burst
+                val linX = ax - gravX
+                val linY = ay - gravY
+                val linMag = kotlin.math.sqrt(linX * linX + linY * linY + (az - 0f) * (az - 0f))
+                if (linMag > 16.5f && now > lastBurstUntilMs) {
+                    activeBurst = "shake"
+                    lastBurstUntilMs = now + 1100L
+                    lastSensorPushMs = now
+                    EnoLiveAlertManager.updateMotionPhysics(
+                        context = this,
+                        tiltDeg = (-gravX * 4.2f).coerceIn(-28f, 28f),
+                        shiftX = (-gravX * 3.0f).coerceIn(-20f, 20f),
+                        shiftY = -12f,
+                        squashY = 1.14f,
+                        motionBurst = "shake",
+                    )
+                    return
+                }
+
+                // Clear expired motion burst back to live tilt
+                if (activeBurst.isNotEmpty() && now >= lastBurstUntilMs) {
+                    activeBurst = ""
+                }
+                if (now - lastSensorPushMs < 240L) return
+
+                val targetTilt = (-gravX * 3.6f).coerceIn(-26f, 26f)
+                val targetShiftX = (-gravX * 2.5f).coerceIn(-18f, 18f)
+                val targetShiftY = ((gravY - 7.5f) * 1.4f).coerceIn(-10f, 12f)
+                val deltaTilt = kotlin.math.abs(targetTilt - lastSentTilt)
+                val deltaShift = kotlin.math.abs(targetShiftX - lastSentShiftX)
+                if (deltaTilt >= 3.0f || deltaShift >= 2.2f) {
+                    lastSentTilt = targetTilt
+                    lastSentShiftX = targetShiftX
+                    lastSensorPushMs = now
+                    val leanSquash = 1f - (kotlin.math.abs(targetTilt) / 260f)
+                    EnoLiveAlertManager.updateMotionPhysics(
+                        context = this,
+                        tiltDeg = targetTilt,
+                        shiftX = targetShiftX,
+                        shiftY = targetShiftY,
+                        squashY = leanSquash,
+                        motionBurst = activeBurst,
+                    )
+                }
+            }
+            Sensor.TYPE_GYROSCOPE -> {
+                // Fast twist/flick on gyro triggers playful bounce inside the bear bubble
+                val omega = kotlin.math.sqrt(
+                    event.values[0] * event.values[0] +
+                        event.values[1] * event.values[1] +
+                        event.values[2] * event.values[2],
+                )
+                if (omega > 4.8f && now > lastBurstUntilMs) {
+                    activeBurst = "shake"
+                    lastBurstUntilMs = now + 950L
+                    lastSensorPushMs = now
+                    EnoLiveAlertManager.updateMotionPhysics(
+                        context = this,
+                        tiltDeg = (event.values[2] * 6f).coerceIn(-26f, 26f),
+                        shiftX = (-gravX * 2.8f).coerceIn(-20f, 20f),
+                        shiftY = -10f,
+                        squashY = 1.12f,
+                        motionBurst = "shake",
+                    )
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -169,6 +286,32 @@ class EnoLiveAlertVoiceService : Service() {
                     tts?.stop()
                     submitTranscript(typed)
                 }
+            }
+            ACTION_PET_BEAR -> {
+                val now = System.currentTimeMillis()
+                activeBurst = "pet"
+                lastBurstUntilMs = now + 1500L
+                EnoLiveAlertManager.updateMotionPhysics(
+                    context = this,
+                    tiltDeg = 6f,
+                    shiftX = 0f,
+                    shiftY = -8f,
+                    squashY = 0.88f,
+                    motionBurst = "pet",
+                )
+                mainHandler.postDelayed({
+                    if (activeBurst == "pet") {
+                        activeBurst = ""
+                        EnoLiveAlertManager.updateMotionPhysics(
+                            context = this,
+                            tiltDeg = lastSentTilt,
+                            shiftX = lastSentShiftX,
+                            shiftY = 0f,
+                            squashY = 1f,
+                            motionBurst = "",
+                        )
+                    }
+                }, 1400L)
             }
             ACTION_STOP_TURN -> {
                 if (isListeningNow && latestPartial.isNotBlank()) {
@@ -270,15 +413,19 @@ class EnoLiveAlertVoiceService : Service() {
                     val now = System.currentTimeMillis()
                     if (now - lastRmsPushMs < 240L) return
                     lastRmsPushMs = now
-                    val level = (((rmsdB + 2f) / 12f) * 85f + 15f).toInt().coerceIn(15, 100)
-                    val shown = if (latestPartial.isNotBlank()) "\"$latestPartial\"" else "Listening..."
+                    val bars = when {
+                        rmsdB > 8f -> "▂▅█▇▅▂"
+                        rmsdB > 5f -> "▁▄▇▅▃▁"
+                        rmsdB > 2f -> "▁▃▅▃▂▁"
+                        else -> "▁▂▃▂▁"
+                    }
+                    val shown = if (latestPartial.isNotBlank()) "\"$latestPartial\"" else "$bars  Listening..."
                     pushCapsule(
                         title = "eno.  ·  Listening",
                         body = shown,
                         chip = "Listening",
                         pose = "listening",
                         phase = "listening",
-                        progress = level,
                     )
                 }
 
@@ -629,6 +776,7 @@ class EnoLiveAlertVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        try { sensorManager?.unregisterListener(this) } catch (_: Throwable) {}
         stopRecognizerOnly()
         activeJob?.cancel()
         serviceScope.cancel()

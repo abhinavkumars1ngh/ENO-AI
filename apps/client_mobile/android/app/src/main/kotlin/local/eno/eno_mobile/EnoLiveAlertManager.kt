@@ -52,8 +52,7 @@ object EnoLiveAlertManager {
     const val KEY_TEXT_REPLY = "eno_live_reply_text"
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val medallionCache = ConcurrentHashMap<String, Bitmap>()
-    @Volatile private var trackerIconBmp: Bitmap? = null
+    private val rawBearCache = ConcurrentHashMap<String, Bitmap>()
     private var animRunnable: Runnable? = null
     private var animFrameIdx = 0
 
@@ -62,7 +61,11 @@ object EnoLiveAlertManager {
     @Volatile private var lastChipText: String = "eno."
     @Volatile private var lastPose: String = "happy"
     @Volatile private var lastPhase: String = "idle" // idle | listening | thinking | speaking
-    @Volatile private var lastProgress: Int = -1     // 0..100 or -1 for BigTextStyle
+    @Volatile private var lastTiltDeg: Float = 0f
+    @Volatile private var lastShiftX: Float = 0f
+    @Volatile private var lastShiftY: Float = 0f
+    @Volatile private var lastSquashY: Float = 1f
+    @Volatile private var lastMotionBurst: String = "" // "" | "shake" | "pet"
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 36
 
@@ -172,87 +175,143 @@ object EnoLiveAlertManager {
         }
     }
 
-    /**
-     * Screenshot-2-style obsidian rounded-square pixel ENO bear tile with subtle
-     * warm border and floating animated expression particle (? / ✦ / wave).
-     */
-    private fun getBearMedallion(context: Context, pose: String, phase: String = "idle"): Bitmap? {
+    private fun loadRawBear(context: Context, pose: String): Bitmap? {
         val safePose = when (pose) {
-            "listening", "thinking", "waving", "happy", "celebrating", "neutral" -> pose
+            "listening", "thinking", "waving", "happy", "celebrating",
+            "neutral", "hearts", "exercising", "idle", "sleepy" -> pose
             else -> "happy"
         }
-        val cacheKey = "${safePose}_$phase"
-        medallionCache[cacheKey]?.let { if (!it.isRecycled) return it }
+        rawBearCache[safePose]?.let { if (!it.isRecycled) return it }
         return try {
             context.assets.open("flutter_assets/assets/bear/$safePose.png").use { stream ->
                 val raw = BitmapFactory.decodeStream(stream) ?: return null
-                val size = 192
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val rect = RectF(4f, 4f, size - 4f, size - 4f)
-                val radius = 44f
-
-                // Deep obsidian card surface matching ENO's signature dark island
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#0E0D0B")
-                    style = Paint.Style.FILL
-                }
-                canvas.drawRoundRect(rect, radius, radius, bgPaint)
-
-                // Subtle warm gold / sage / indigo rim
-                val rimColor = when (phase) {
-                    "listening" -> Color.parseColor("#5FA582")
-                    "thinking" -> Color.parseColor("#8DA2E8")
-                    else -> Color.parseColor("#3D3526")
-                }
-                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = rimColor
-                    style = Paint.Style.STROKE
-                    strokeWidth = 4f
-                }
-                canvas.drawRoundRect(rect, radius, radius, ringPaint)
-
-                // Crisp nearest-neighbor ENO pixel bear
-                val padLeft = 28
-                val padTop = 34
-                val padRight = 24
-                val padBottom = 18
-                val pixelPaint = Paint().apply {
-                    isFilterBitmap = false
-                    isDither = false
-                }
-                canvas.drawBitmap(
-                    raw,
-                    Rect(0, 0, raw.width, raw.height),
-                    Rect(padLeft, padTop, size - padRight, size - padBottom),
-                    pixelPaint,
-                )
-                raw.recycle()
-
-                // Floating personality particle in top-left corner (like '?' in Screenshot 2)
-                val particle = when {
-                    phase == "thinking" || safePose == "thinking" -> "?"
-                    phase == "listening" || safePose == "listening" -> "♪"
-                    safePose == "waving" || safePose == "celebrating" -> "✦"
-                    else -> "·"
-                }
-                val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = when (phase) {
-                        "listening" -> Color.parseColor("#7ED4A8")
-                        "thinking" -> Color.parseColor("#E5B84E")
-                        else -> Color.parseColor("#E5B84E")
-                    }
-                    textSize = 36f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                }
-                canvas.drawText(particle, 22f, 44f, particlePaint)
-
-                medallionCache[cacheKey] = out
-                out
+                rawBearCache[safePose] = raw
+                raw
             }
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * Gyro- and accelerometer-reactive obsidian rounded-square ENO pixel bear tile.
+     * Physically tilts, shifts toward gravity, squashes/stretches, and reacts with
+     * expressive particles (? / ♪ / ✦ / ♥ / !) to phone motion and touch!
+     */
+    private fun renderBearTile(
+        context: Context,
+        pose: String,
+        phase: String = "idle",
+        tiltDeg: Float = lastTiltDeg,
+        shiftX: Float = lastShiftX,
+        shiftY: Float = lastShiftY,
+        squashY: Float = lastSquashY,
+        motionBurst: String = lastMotionBurst,
+    ): Bitmap? {
+        val effectivePose = when (motionBurst) {
+            "shake" -> "exercising"
+            "pet" -> "hearts"
+            else -> pose
+        }
+        val raw = loadRawBear(context, effectivePose) ?: return null
+        val size = 192
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val rect = RectF(4f, 4f, size - 4f, size - 4f)
+        val radius = 44f
+
+        // Deep obsidian card surface matching ENO's signature dark island
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0E0D0B")
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        // Subtle warm rim reflecting live state or motion burst
+        val rimColor = when {
+            motionBurst == "pet" -> Color.parseColor("#F08A9D")
+            motionBurst == "shake" -> Color.parseColor("#E5B84E")
+            phase == "listening" -> Color.parseColor("#5FA582")
+            phase == "thinking" -> Color.parseColor("#8DA2E8")
+            else -> Color.parseColor("#3D3526")
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = rimColor
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        canvas.drawRoundRect(rect, radius, radius, ringPaint)
+
+        // Clip inside rounded bubble so tilting/sliding bear stays neatly framed
+        canvas.save()
+        val clipPath = android.graphics.Path().apply {
+            addRoundRect(RectF(8f, 8f, size - 8f, size - 8f), radius - 4f, radius - 4f, android.graphics.Path.Direction.CW)
+        }
+        canvas.clipPath(clipPath)
+
+        // Apply live gyro/gravity physics transform (lean + slide + squash-and-stretch)
+        val cx = size / 2f + shiftX.coerceIn(-22f, 22f)
+        val cy = size / 2f + 6f + shiftY.coerceIn(-18f, 18f)
+        val sy = squashY.coerceIn(0.84f, 1.16f)
+        val sx = (2f - sy).coerceIn(0.86f, 1.14f)
+        canvas.translate(cx, cy)
+        canvas.rotate(tiltDeg.coerceIn(-28f, 28f))
+        canvas.scale(sx, sy)
+
+        val bearHalf = 66
+        val pixelPaint = Paint().apply {
+            isFilterBitmap = false
+            isDither = false
+        }
+        canvas.drawBitmap(
+            raw,
+            Rect(0, 0, raw.width, raw.height),
+            Rect(-bearHalf, -bearHalf, bearHalf, bearHalf),
+            pixelPaint,
+        )
+        canvas.restore()
+
+        // Floating personality particle in top-left corner
+        val particle = when {
+            motionBurst == "pet" -> "♥"
+            motionBurst == "shake" -> "!"
+            phase == "thinking" || effectivePose == "thinking" -> "?"
+            phase == "listening" || effectivePose == "listening" -> "♪"
+            effectivePose == "waving" || effectivePose == "celebrating" -> "✦"
+            else -> "·"
+        }
+        val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = when {
+                motionBurst == "pet" -> Color.parseColor("#F08A9D")
+                phase == "listening" -> Color.parseColor("#7ED4A8")
+                else -> Color.parseColor("#E5B84E")
+            }
+            textSize = 36f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(particle, 20f, 44f, particlePaint)
+        return out
+    }
+
+    fun updateMotionPhysics(
+        context: Context,
+        tiltDeg: Float,
+        shiftX: Float,
+        shiftY: Float,
+        squashY: Float = 1f,
+        motionBurst: String = "",
+    ) {
+        lastTiltDeg = tiltDeg
+        lastShiftX = shiftX
+        lastShiftY = shiftY
+        lastSquashY = squashY
+        lastMotionBurst = motionBurst
+        val appCtx = context.applicationContext
+        if (!isVisible(appCtx) || !isNativeModePreferred(appCtx)) return
+        val notif = buildNotification(appCtx)
+        try {
+            appCtx.getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
+        } catch (_: Throwable) {}
     }
 
     private fun buildStatusSubText(context: Context): String {
@@ -267,25 +326,6 @@ object EnoLiveAlertManager {
         return "$engineLabel · $persona · British"
     }
 
-    private fun getTinyTrackerIcon(context: Context): Icon? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
-        trackerIconBmp?.let { if (!it.isRecycled) return Icon.createWithBitmap(it) }
-        return try {
-            context.assets.open("flutter_assets/assets/bear/happy.png").use { stream ->
-                val raw = BitmapFactory.decodeStream(stream) ?: return null
-                val sz = 48
-                val out = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-                val c = Canvas(out)
-                val p = Paint().apply { isFilterBitmap = false }
-                c.drawBitmap(raw, Rect(0, 0, raw.width, raw.height), Rect(0, 0, sz, sz), p)
-                raw.recycle()
-                trackerIconBmp = out
-                Icon.createWithBitmap(out)
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
 
     /**
      * Builds the official Android 16 / ColorOS 16 Promoted Live Update Notification.
@@ -303,7 +343,7 @@ object EnoLiveAlertManager {
         chipText: String = lastChipText,
         pose: String = lastPose,
         phase: String = lastPhase,
-        progress: Int = lastProgress,
+        @Suppress("UNUSED_PARAMETER") progress: Int = -1,
     ): Notification {
         val appCtx = context.applicationContext
         ensureChannel(appCtx)
@@ -313,7 +353,6 @@ object EnoLiveAlertManager {
         lastChipText = chipText.take(10)
         lastPose = pose
         lastPhase = phase
-        lastProgress = progress
 
         val listenIntent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
             action = EnoLiveAlertVoiceService.ACTION_START_LISTEN
@@ -344,27 +383,15 @@ object EnoLiveAlertManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Inline "Type" RemoteInput right inside the Native Live Alert card (zero Activity!)
-        val typeIntent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
-            action = EnoLiveAlertVoiceService.ACTION_SUBMIT_TEXT
+        val petIntent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
+            action = EnoLiveAlertVoiceService.ACTION_PET_BEAR
         }
-        val mutableFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val typePending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(appCtx, 4925, typeIntent, mutableFlags)
-        } else {
-            PendingIntent.getService(appCtx, 4925, typeIntent, mutableFlags)
-        }
-        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
-            .setLabel("Ask ENO anything...")
-            .build()
-        val typeAction = Notification.Action.Builder(null, "Type", typePending)
-            .addRemoteInput(remoteInput)
-            .setAllowGeneratedReplies(false)
-            .build()
+        val petPending = PendingIntent.getService(
+            appCtx,
+            4926,
+            petIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
         val dismissIntent = Intent(appCtx, EnoLiveAlertReceiver::class.java).apply {
             action = ACTION_DISMISS
@@ -404,55 +431,33 @@ object EnoLiveAlertManager {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(false)
             .setContentIntent(listenPending)
+            .setStyle(Notification.BigTextStyle().bigText(body))
 
-        getBearMedallion(appCtx, pose, phase)?.let { builder.setLargeIcon(it) }
+        renderBearTile(appCtx, pose, phase)?.let { builder.setLargeIcon(it) }
 
+        builder.addExtras(Bundle().apply {
+            putBoolean("android.requestPromotedOngoing", true)
+            putBoolean("oplus_smallicon_use_app_icon", false)
+        })
         if (Build.VERSION.SDK_INT >= 36) {
-            builder.addExtras(Bundle().apply {
-                putBoolean("android.requestPromotedOngoing", true)
-                putBoolean("oplus_smallicon_use_app_icon", false)
-            })
             builder.setShortCriticalText(lastChipText)
-
-            if (phase == "listening" || phase == "thinking") {
-                val pStyle = Notification.ProgressStyle()
-                    .setStyledByProgress(false)
-                    .addProgressSegment(
-                        Notification.ProgressStyle.Segment(100).setColor(accentColor)
-                    )
-                getTinyTrackerIcon(appCtx)?.let { pStyle.setProgressTrackerIcon(it) }
-                if (phase == "thinking" && progress < 0) {
-                    pStyle.setProgressIndeterminate(true)
-                } else {
-                    pStyle.setProgress(progress.coerceIn(8, 100))
-                }
-                builder.setStyle(pStyle)
-            } else {
-                builder.setStyle(Notification.BigTextStyle().bigText(body))
-            }
-        } else {
-            builder.setStyle(Notification.BigTextStyle().bigText(body))
-            builder.addExtras(Bundle().apply {
-                putBoolean("android.requestPromotedOngoing", true)
-                putBoolean("oplus_smallicon_use_app_icon", false)
-            })
         }
 
-        // Context-aware capsule controls (no unwanted Camera auto-prompts; inline Type!)
+        // Clean 3-button controls (no green progress bar, no dropped RemoteInput actions)
         when (phase) {
             "listening" -> {
                 builder.addAction(Notification.Action.Builder(null, "Done", stopTurnPending).build())
-                builder.addAction(typeAction)
+                builder.addAction(Notification.Action.Builder(null, "Pet", petPending).build())
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             "thinking", "speaking" -> {
                 builder.addAction(Notification.Action.Builder(null, "Ask again", listenPending).build())
-                builder.addAction(typeAction)
                 builder.addAction(Notification.Action.Builder(null, "Stop", stopTurnPending).build())
+                builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             else -> {
                 builder.addAction(Notification.Action.Builder(null, "Talk", listenPending).build())
-                builder.addAction(typeAction)
+                builder.addAction(Notification.Action.Builder(null, "Pet", petPending).build())
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
         }
