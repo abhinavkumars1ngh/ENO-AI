@@ -40,7 +40,7 @@ class EnoLiveTypeActivity : Activity() {
         window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         window.setLayout(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
         )
         window.setBackgroundDrawableResource(android.R.color.transparent)
         window.setSoftInputMode(
@@ -50,8 +50,19 @@ class EnoLiveTypeActivity : Activity() {
         setFinishOnTouchOutside(true)
 
         val outer = FrameLayout(this).apply {
-            setPadding(dp(12), dp(8), dp(12), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(16))
             setOnClickListener { closeCleanly() }
+        }
+        // Android 15/16 edge-to-edge requires explicit IME + navigation bar inset padding
+        // so the typing pill sits cleanly right ABOVE the software keyboard.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            outer.setOnApplyWindowInsetsListener { v, insets ->
+                val imeBottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                val navBottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                val bottomPad = maxOf(imeBottom, navBottom) + dp(12)
+                v.setPadding(dp(12), dp(8), dp(12), bottomPad)
+                insets
+            }
         }
 
         val pillBg = GradientDrawable().apply {
