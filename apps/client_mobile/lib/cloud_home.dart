@@ -198,9 +198,24 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     if (mounted) {
       MascotEngine.instance.setPersona(persona);
       setState(() => ready = true);
+      unawaited(_syncNativeAssistantConfig());
       await _checkSiriCamera();
       await _checkAndroidLaunchTarget();
     }
+  }
+
+  Future<void> _syncNativeAssistantConfig() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _androidTools.invokeMethod<void>('syncNativeAssistantConfig', {
+        'engineMode': activeMode.name,
+        'cloudProvider': provider.name,
+        'cloudKey': keyValue,
+        'cloudModel': model,
+        'persona': persona,
+        'responseMode': mode,
+      });
+    } catch (_) {}
   }
 
   static const _androidTools = MethodChannel('local.eno/android_tools');
@@ -255,6 +270,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
     });
     unawaited(local.savePreferredMode(target));
     unawaited(inPhone.setSavedActiveMode(target.name));
+    unawaited(_syncNativeAssistantConfig());
     if (target == InferenceMode.inPhone) {
       unawaited(inPhone.refreshAll());
     }
@@ -382,6 +398,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           }
           status = '';
         });
+        unawaited(_syncNativeAssistantConfig());
       }
     } catch (_) {
       if (mounted) {
@@ -1409,6 +1426,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           input.clear();
           status = '';
         });
+        unawaited(_syncNativeAssistantConfig());
       } else {
         if (isInPhone) {
           unawaited(
@@ -1424,6 +1442,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
           input.clear();
           status = '';
         });
+        unawaited(_syncNativeAssistantConfig());
       }
     }
 
@@ -1468,6 +1487,7 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
                   }),
                 );
               } catch (_) {}
+              unawaited(_syncNativeAssistantConfig());
             },
             onOpenWellbeing: () => unawaited(openWellbeing()),
             onOpenPlanner: () => unawaited(openPlanner()),

@@ -900,6 +900,64 @@ class EnoInPhoneEngine private constructor(private val appContext: Context) {
         }
     }
 
+    /**
+     * Direct Kotlin suspend generation entry point used by [EnoLiveAlertVoiceService]
+     * so offline InPhone mode works 100% headlessly inside ColorOS/Android 16
+     * Native Live Alerts without opening any Flutter Activity.
+     */
+    suspend fun generateDirect(
+        prompt: String,
+        systemPrompt: String,
+        onPartial: (String) -> Unit = {},
+    ): String {
+        if (conversation == null || engine == null) {
+            val savedModel = prefs.getString(KEY_LAST_MODEL, null)
+                ?: catalogue.firstOrNull { modelFile(it).exists() }?.id
+                ?: return "No offline InPhone model is downloaded yet. Open ENO Settings → InPhone to download one."
+            val savedBackend = prefs.getString(KEY_LAST_BACKEND, "cpu") ?: "cpu"
+            val loaded = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            loadModelAsync(
+                modelId = savedModel,
+                backendName = savedBackend,
+                systemPrompt = systemPrompt,
+                result = object : MethodChannel.Result {
+                    override fun success(res: Any?) {
+                        val map = res as? Map<*, *>
+                        loaded.complete(map?.get("ok") == true)
+                    }
+                    override fun error(code: String, msg: String?, details: Any?) {
+                        loaded.complete(false)
+                    }
+                    override fun notImplemented() {
+                        loaded.complete(false)
+                    }
+                },
+            )
+            if (!loaded.await()) {
+                return "Could not load offline InPhone model ($savedModel)."
+            }
+        }
+        val conv = conversation ?: return "Offline InPhone conversation is not ready."
+        generationCancelled.set(false)
+        val full = StringBuilder()
+        setStatus("generating")
+        try {
+            conv.sendMessageAsync(prompt).collect { msg ->
+                if (generationCancelled.get()) {
+                    throw CancellationException("Cancelled")
+                }
+                val delta = msg.toString()
+                if (delta.isNotEmpty()) {
+                    full.append(delta)
+                    onPartial(full.toString())
+                }
+            }
+        } finally {
+            setStatus("ready")
+        }
+        return full.toString().trim()
+    }
+
     private fun runBenchmarkAsync(prompt: String, result: MethodChannel.Result) {
         val conv = conversation
         if (conv == null || engine == null) {

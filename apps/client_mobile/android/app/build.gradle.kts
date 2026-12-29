@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "local.eno.eno_mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

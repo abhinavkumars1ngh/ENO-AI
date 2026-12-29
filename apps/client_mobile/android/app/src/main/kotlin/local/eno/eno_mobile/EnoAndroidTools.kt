@@ -405,6 +405,18 @@ class EnoAndroidTools(private val activity: Activity) {
                         EnoLiveAlertManager.openPromotionSettings(activity)
                         safeSuccess(result, true)
                     }
+                    "syncNativeAssistantConfig" -> {
+                        EnoLiveAlertManager.saveAssistantConfig(
+                            context = activity,
+                            engineMode = call.argument<String>("engineMode") ?: "cloud",
+                            cloudProvider = call.argument<String>("cloudProvider") ?: "modeluxai",
+                            cloudKey = call.argument<String>("cloudKey") ?: "",
+                            cloudModel = call.argument<String>("cloudModel") ?: "",
+                            persona = call.argument<String>("persona") ?: "Lewis",
+                            responseMode = call.argument<String>("responseMode") ?: "Normal",
+                        )
+                        safeSuccess(result, true)
+                    }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
                     "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())
                     "bleSyncHistory" -> {

@@ -38,6 +38,18 @@ class EnoVoiceInteractionSession(context: Context) : VoiceInteractionSession(con
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        // When Native Live Alert mode is selected on Android 16 / ColorOS 16,
+        // NEVER launch an Activity of local.eno.eno_mobile — otherwise ColorOS hides
+        // the punch-hole Live Alert capsule! Run voice -> LLM -> TTS headlessly inside
+        // EnoLiveAlertVoiceService so the native capsule stays 100% visible & interactive.
+        if (EnoLiveAlertManager.isNativeModePreferred(context)) {
+            EnoLiveAlertVoiceService.startListening(context)
+            mainHandler.postDelayed({
+                try { finish() } catch (_: Throwable) {}
+            }, 120)
+            return
+        }
+
         val intent = Intent(context, EnoAssistActivity::class.java).apply {
             action = Intent.ACTION_ASSIST
             putExtra("eno_assist_action", "talk")
