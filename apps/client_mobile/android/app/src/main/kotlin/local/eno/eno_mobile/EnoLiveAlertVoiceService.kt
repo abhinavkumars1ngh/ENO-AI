@@ -30,6 +30,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -38,6 +44,10 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Headless Native Live Alert Voice Assistant Service for Android 16 / ColorOS 16.
@@ -645,83 +655,66 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         val prov = provider.trim().lowercase(Locale.ROOT)
         val rawModel = model.trim()
 
-        // Google AI Studio / Gemini / Hosted Gemma 4 — use native :generateContent
-        // with automatic fallback across Google AI Studio models if a model ID returns 404
-        // (e.g., gemini-4-live is WebSocket-only and gemini-2.5-flash may be unavailable).
+        // Google AI Studio / Gemini — strictly use the exact Model ID selected in Settings!
         if (prov == "gemini") {
-            val candidates = buildList {
-                if (rawModel.isNotBlank() && rawModel != "gemini-4-live") {
-                    add(rawModel)
-                }
-                for (fb in listOf("gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-2.5-flash", "gemini-2.0-flash")) {
-                    if (!contains(fb)) add(fb)
+            val selectedModel = rawModel.ifBlank { "gemini-4-live" }
+            if (selectedModel == "gemini-4-live") {
+                return queryGeminiLiveWebSocket(cleanKey, systemPrompt, question)
+            }
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$selectedModel:generateContent"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            val genCfg = JSONObject().apply {
+                put("maxOutputTokens", 512)
+                if (selectedModel.startsWith("gemma-4-")) {
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
                 }
             }
-            var lastCode = 0
-            var lastModel = candidates.first()
-            for (nativeModel in candidates) {
-                lastModel = nativeModel
-                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$nativeModel:generateContent"
-                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("x-goog-api-key", cleanKey)
-                }
-                val genCfg = JSONObject().apply {
-                    put("maxOutputTokens", 512)
-                    if (nativeModel.startsWith("gemma-4-")) {
-                        put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
-                    }
-                }
-                val payload = JSONObject().apply {
-                    put(
-                        "systemInstruction",
-                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
-                    )
-                    put(
-                        "contents",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("role", "user")
-                                .put("parts", JSONArray().put(JSONObject().put("text", question))),
-                        ),
-                    )
-                    put("generationConfig", genCfg)
-                }.toString()
+            val payload = JSONObject().apply {
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                )
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", question))),
+                    ),
+                )
+                put("generationConfig", genCfg)
+            }.toString()
 
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-                val code = conn.responseCode
-                lastCode = code
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
-                if (code == 404 || code == 400) {
-                    Log.w(TAG, "Gemini REST HTTP $code for $nativeModel, trying next fallback: ${raw.take(180)}")
-                    continue
-                }
-                if (code !in 200..299) {
-                    Log.w(TAG, "Gemini REST HTTP $code (model=$nativeModel): ${raw.take(240)}")
-                    return "Google Gemini returned HTTP $code for $nativeModel. Check your key or quota in Settings."
-                }
-                val json = JSONObject(raw)
-                val parts = json.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                val sb = StringBuilder()
-                if (parts != null) {
-                    for (i in 0 until parts.length()) {
-                        val p = parts.optJSONObject(i) ?: continue
-                        if (p.optBoolean("thought", false)) continue
-                        val t = p.optString("text", "")
-                        if (t.isNotEmpty()) sb.append(t)
-                    }
-                }
-                return sb.toString().trim()
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+            if (code !in 200..299) {
+                Log.w(TAG, "Gemini REST HTTP $code (model=$selectedModel): ${raw.take(240)}")
+                return "Google Gemini returned HTTP $code for $selectedModel. Check your key or model in Settings."
             }
-            return "Google Gemini returned HTTP $lastCode for $lastModel. Check your API key or model in Settings."
+            val json = JSONObject(raw)
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t)
+                }
+            }
+            return sb.toString().trim()
         }
 
         val endpoint = when (prov) {
@@ -788,6 +781,135 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         } else {
             json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
         }
+    }
+
+    /**
+     * Exact native implementation of Flutter's `googleLiveReply` (lib/google_models.dart)
+     * so `gemini-4-live` selected in Settings works identically from the Home Screen Live Alert!
+     */
+    private fun queryGeminiLiveWebSocket(
+        apiKey: String,
+        systemPrompt: String,
+        question: String,
+    ): String {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .build()
+        val req = Request.Builder()
+            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+            .header("x-goog-api-key", apiKey)
+            .build()
+
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<String?>(null)
+        val errorRef = AtomicReference<String?>(null)
+        val sentTurn = AtomicBoolean(false)
+        val answer = StringBuilder()
+
+        fun handleJsonFrame(ws: WebSocket, rawText: String) {
+            try {
+                val event = JSONObject(rawText)
+                if (event.has("setupComplete") && sentTurn.compareAndSet(false, true)) {
+                    val turnPayload = JSONObject().put(
+                        "clientContent",
+                        JSONObject()
+                            .put(
+                                "turns",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put("parts", JSONArray().put(JSONObject().put("text", question))),
+                                ),
+                            )
+                            .put("turnComplete", true),
+                    ).toString()
+                    ws.send(turnPayload)
+                }
+                val content = event.optJSONObject("serverContent") ?: return
+                val fragment = content.optJSONObject("outputTranscription")?.optString("text", "")
+                if (!fragment.isNullOrEmpty()) {
+                    answer.append(fragment)
+                }
+                if (content.optBoolean("interrupted", false)) {
+                    errorRef.compareAndSet(null, "Gemini Live turn was interrupted.")
+                    ws.close(1000, "interrupted")
+                    latch.countDown()
+                    return
+                }
+                if (content.optBoolean("turnComplete", false)) {
+                    resultRef.compareAndSet(null, answer.toString().trim())
+                    ws.close(1000, "done")
+                    latch.countDown()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Gemini Live frame parse warning: ${t.message}")
+            }
+        }
+
+        val ws = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val setup = JSONObject().put(
+                    "setup",
+                    JSONObject()
+                        .put("model", "models/gemini-4-live")
+                        .put(
+                            "systemInstruction",
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                        )
+                        .put(
+                            "generationConfig",
+                            JSONObject().put("responseModalities", JSONArray().put("AUDIO")),
+                        )
+                        .put("outputAudioTranscription", JSONObject()),
+                ).toString()
+                webSocket.send(setup)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleJsonFrame(webSocket, text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                handleJsonFrame(webSocket, bytes.utf8())
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val code = response?.code
+                Log.w(TAG, "Gemini Live WS failure (http=$code): ${t.message}")
+                val partial = answer.toString().trim()
+                if (partial.isNotEmpty()) {
+                    resultRef.compareAndSet(null, partial)
+                } else {
+                    errorRef.compareAndSet(
+                        null,
+                        if (code != null) "Gemini Live returned HTTP $code. Check your AI Studio key."
+                        else "Could not connect to Gemini Live (${t.message?.take(60) ?: "network error"}).",
+                    )
+                }
+                latch.countDown()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val partial = answer.toString().trim()
+                if (partial.isNotEmpty()) {
+                    resultRef.compareAndSet(null, partial)
+                }
+                latch.countDown()
+            }
+        })
+
+        val finished = latch.await(35, TimeUnit.SECONDS)
+        try { ws.close(1000, "finish") } catch (_: Throwable) {}
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+
+        if (!finished) {
+            return answer.toString().trim().ifBlank { "Gemini Live timed out. Try asking again." }
+        }
+        return resultRef.get()?.takeIf { it.isNotBlank() }
+            ?: errorRef.get()
+            ?: "Gemini Live ended without a reply. Try asking again."
     }
 
     private fun speakAndDisplayReply(reply: String, openCameraAfter: Boolean) {
