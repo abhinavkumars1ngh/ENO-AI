@@ -646,67 +646,82 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         val rawModel = model.trim()
 
         // Google AI Studio / Gemini / Hosted Gemma 4 — use native :generateContent
-        // (matching Flutter's CloudTurn._send; OpenAI-compat endpoint returns HTTP 400
-        // for gemma-4-* and gemini-4-live!).
+        // with automatic fallback across Google AI Studio models if a model ID returns 404
+        // (e.g., gemini-4-live is WebSocket-only and gemini-2.5-flash may be unavailable).
         if (prov == "gemini") {
-            val nativeModel = when {
-                rawModel.isBlank() || rawModel == "gemini-4-live" -> "gemini-2.5-flash"
-                else -> rawModel
-            }
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$nativeModel:generateContent"
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("x-goog-api-key", cleanKey)
-            }
-            val genCfg = JSONObject().apply {
-                put("maxOutputTokens", 512)
-                if (nativeModel.startsWith("gemma-4-")) {
-                    put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+            val candidates = buildList {
+                if (rawModel.isNotBlank() && rawModel != "gemini-4-live") {
+                    add(rawModel)
+                }
+                for (fb in listOf("gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-2.5-flash", "gemini-2.0-flash")) {
+                    if (!contains(fb)) add(fb)
                 }
             }
-            val payload = JSONObject().apply {
-                put(
-                    "systemInstruction",
-                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
-                )
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", question))),
-                    ),
-                )
-                put("generationConfig", genCfg)
-            }.toString()
+            var lastCode = 0
+            var lastModel = candidates.first()
+            for (nativeModel in candidates) {
+                lastModel = nativeModel
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$nativeModel:generateContent"
+                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("x-goog-api-key", cleanKey)
+                }
+                val genCfg = JSONObject().apply {
+                    put("maxOutputTokens", 512)
+                    if (nativeModel.startsWith("gemma-4-")) {
+                        put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+                    }
+                }
+                val payload = JSONObject().apply {
+                    put(
+                        "systemInstruction",
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                    )
+                    put(
+                        "contents",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("parts", JSONArray().put(JSONObject().put("text", question))),
+                        ),
+                    )
+                    put("generationConfig", genCfg)
+                }.toString()
 
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
-            if (code !in 200..299) {
-                Log.w(TAG, "Gemini REST HTTP $code (model=$nativeModel): ${raw.take(240)}")
-                return "Google Gemini returned HTTP $code for $nativeModel. Check your key or model in Settings."
-            }
-            val json = JSONObject(raw)
-            val parts = json.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-            val sb = StringBuilder()
-            if (parts != null) {
-                for (i in 0 until parts.length()) {
-                    val p = parts.optJSONObject(i) ?: continue
-                    if (p.optBoolean("thought", false)) continue
-                    val t = p.optString("text", "")
-                    if (t.isNotEmpty()) sb.append(t)
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                val code = conn.responseCode
+                lastCode = code
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+                if (code == 404 || code == 400) {
+                    Log.w(TAG, "Gemini REST HTTP $code for $nativeModel, trying next fallback: ${raw.take(180)}")
+                    continue
                 }
+                if (code !in 200..299) {
+                    Log.w(TAG, "Gemini REST HTTP $code (model=$nativeModel): ${raw.take(240)}")
+                    return "Google Gemini returned HTTP $code for $nativeModel. Check your key or quota in Settings."
+                }
+                val json = JSONObject(raw)
+                val parts = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                val sb = StringBuilder()
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        val t = p.optString("text", "")
+                        if (t.isNotEmpty()) sb.append(t)
+                    }
+                }
+                return sb.toString().trim()
             }
-            return sb.toString().trim()
+            return "Google Gemini returned HTTP $lastCode for $lastModel. Check your API key or model in Settings."
         }
 
         val endpoint = when (prov) {
