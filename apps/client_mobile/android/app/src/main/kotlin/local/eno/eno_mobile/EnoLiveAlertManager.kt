@@ -311,9 +311,10 @@ object EnoLiveAlertManager {
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            // Sleek dark obsidian background matching ENO's custom Dynamic Island!
-            .setColor(Color.parseColor("#0D0E10"))
-            .setColorized(true)
+            // Note: Android 16 hasPromotableCharacteristics() rejects setColorized(true)
+            // on non-foreground-service notifications and demotes them out of the Live Alert
+            // capsule — keep warm ENO gold accent without setColorized(true)!
+            .setColor(Color.parseColor("#E5B84E"))
             .setWhen(System.currentTimeMillis())
             .setShowWhen(false)
             .setContentIntent(talkPending)
