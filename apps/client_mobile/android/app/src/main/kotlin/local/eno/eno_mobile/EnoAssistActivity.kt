@@ -217,6 +217,11 @@ class EnoAssistActivity : FlutterActivity() {
                             status = lastStatusLabel,
                             reply = lastReplyText,
                         )
+                        EnoLiveAlertManager.syncIfActive(
+                            this,
+                            status = lastStatusLabel,
+                            reply = lastReplyText,
+                        )
                         result.success(null)
                     }
                     "handOffToOverlay" -> {

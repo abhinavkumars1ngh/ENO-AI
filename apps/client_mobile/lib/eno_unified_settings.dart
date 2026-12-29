@@ -82,6 +82,12 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
   bool _hasOverlayPerm = false;
   bool _loadingIsland = true;
 
+  // Native Android 16 / ColorOS 16 Live Alerts state
+  bool _liveAlertSupported = false;
+  bool _liveAlertActive = false;
+  bool _liveAlertPromotedAllowed = false;
+  String _liveAlertNote = '';
+
   MascotEngine get _mascot => MascotEngine.instance;
 
   bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
@@ -112,6 +118,9 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
       final pos = await _toolsChannel.invokeMapMethod<String, dynamic>(
         'getIslandPosition',
       );
+      final live = await _toolsChannel.invokeMapMethod<String, dynamic>(
+        'getLiveAlertStatus',
+      );
       final perm = await _mascot.hasAndroidOverlayPermission();
       if (!mounted) return;
       setState(() {
@@ -120,6 +129,9 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
             .clamp(-140.0, 140.0);
         _islandOffsetY = ((pos?['offsetYDp'] as num?)?.toDouble() ?? 10.0)
             .clamp(0.0, 160.0);
+        _liveAlertSupported = live?['supported'] == true;
+        _liveAlertActive = live?['active'] == true;
+        _liveAlertPromotedAllowed = live?['canPostPromoted'] == true;
         _hasOverlayPerm = perm;
         _loadingIsland = false;
       });
@@ -435,9 +447,90 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
 
   List<Widget> _buildIslandSection(ColorScheme cs) {
     return [
+      if (_liveAlertSupported) ...[
+        _sectionHeader(
+          'Native Live Alerts (ColorOS / Android 16)',
+          'Renders ENO directly inside your phone\'s built-in Live Alert / Dynamic Island capsule around the punch-hole camera — zero notification shade blocking.',
+        ),
+        _settingsCard(
+          cs,
+          children: [
+            SwitchListTile(
+              title: const Text('Use Native Live Alert Capsule'),
+              subtitle: Text(
+                _liveAlertPromotedAllowed
+                    ? 'Promoted Live Updates enabled on this phone'
+                    : 'Enable Live Updates permission below for capsule promotion',
+              ),
+              value: _liveAlertActive,
+              onChanged: (v) async {
+                if (v) {
+                  // Turn off custom overlay so only the native Live Alert appears!
+                  if (_mascot.overlayActive) {
+                    await _mascot.setAndroidFloatingOverlayEnabled(false);
+                  }
+                  final res = await _toolsChannel
+                      .invokeMapMethod<String, dynamic>('startLiveAlert')
+                      .catchError((_) => null);
+                  if (!mounted) return;
+                  setState(() {
+                    _liveAlertActive = res?['active'] == true;
+                    _liveAlertPromotedAllowed = res?['canPostPromoted'] == true;
+                    final promotable = res?['promotable'] == true;
+                    _liveAlertNote = _liveAlertPromotedAllowed
+                        ? (promotable
+                            ? 'Live Alert capsule posted! Check around your punch-hole camera.'
+                            : 'Posted ongoing notification (system marked non-promotable).')
+                        : 'Posted! Tap "Allow Live Updates" below so ColorOS promotes ENO into the top capsule.';
+                  });
+                } else {
+                  await _toolsChannel
+                      .invokeMapMethod<String, dynamic>('stopLiveAlert')
+                      .catchError((_) => null);
+                  if (!mounted) return;
+                  setState(() {
+                    _liveAlertActive = false;
+                    _liveAlertNote = 'Native Live Alert hidden.';
+                  });
+                }
+              },
+            ),
+            if (!_liveAlertPromotedAllowed) ...[
+              _hairline(cs),
+              ListTile(
+                leading: const Icon(Icons.notifications_active_outlined, size: 20),
+                title: const Text('Allow Live Updates / Live Alerts'),
+                subtitle: const Text(
+                  'Opens Android 16 / ColorOS Live Updates permission for ENO AI',
+                ),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () async {
+                  await _toolsChannel
+                      .invokeMethod<void>('openLiveAlertSettings')
+                      .catchError((_) {});
+                },
+              ),
+            ],
+            if (_liveAlertNote.isNotEmpty) ...[
+              _hairline(cs),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Text(
+                  _liveAlertNote,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: cs.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 22),
+      ],
       _sectionHeader(
-        'Dynamic Island Placement',
-        'Position ENO\'s floating pill anywhere on your screen — right on the camera cutout, below the status bar, or wherever feels best.',
+        'Custom Floating Overlay Placement',
+        'Fallback custom overlay pill if you prefer ENO\'s animated pixel bear floating anywhere on screen.',
       ),
       _settingsCard(
         cs,

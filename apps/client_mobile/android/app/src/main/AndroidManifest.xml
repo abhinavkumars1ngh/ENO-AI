@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <!-- Direct BLE Fitness Band / Heart Rate Monitor support -->
@@ -199,6 +200,10 @@
         </receiver>
 
         <!-- User-enabled floating companion bear overlay (never captures audio/camera in background) -->
+        <receiver
+            android:name=".EnoLiveAlertReceiver"
+            android:exported="false"/>
+
         <service
             android:name=".EnoFloatingOverlayService"
             android:exported="false"

@@ -374,6 +374,29 @@ class EnoAndroidTools(private val activity: Activity) {
                         EnoFloatingOverlayService.savePosition(activity, useCustom, xDp, yDp)
                         safeSuccess(result, EnoFloatingOverlayService.getSavedPosition(activity))
                     }
+                    "getLiveAlertStatus" -> {
+                        safeSuccess(result, EnoLiveAlertManager.getStatus(activity))
+                    }
+                    "startLiveAlert" -> {
+                        val status = call.argument<String>("status")
+                        val body = call.argument<String>("body")
+                        safeSuccess(
+                            result,
+                            EnoLiveAlertManager.startOrUpdate(
+                                activity,
+                                status = status,
+                                body = body,
+                            ),
+                        )
+                    }
+                    "stopLiveAlert" -> {
+                        EnoLiveAlertManager.stop(activity)
+                        safeSuccess(result, EnoLiveAlertManager.getStatus(activity))
+                    }
+                    "openLiveAlertSettings" -> {
+                        EnoLiveAlertManager.openPromotionSettings(activity)
+                        safeSuccess(result, true)
+                    }
                     "bleRefresh" -> safeSuccess(result, bleManager.refreshNow())
                     "bleTriggerHr" -> safeSuccess(result, bleManager.triggerHeartRateNow())
                     "bleSyncHistory" -> {
