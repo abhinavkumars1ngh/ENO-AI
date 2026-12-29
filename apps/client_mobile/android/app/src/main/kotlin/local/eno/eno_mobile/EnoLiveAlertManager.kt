@@ -579,6 +579,9 @@ object EnoLiveAlertManager {
         } catch (_: Throwable) {}
     }
 
+    fun getCurrentBody(): String = lastBody
+    fun getCurrentSubText(context: Context): String = buildStatusSubText(context)
+
     fun getStatus(context: Context): Map<String, Any?> {
         return mapOf(
             "supported" to isSupported(),
