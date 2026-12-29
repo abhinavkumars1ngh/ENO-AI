@@ -393,6 +393,16 @@ object EnoLiveAlertManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val bearPlayIntent = Intent(appCtx, EnoLiveBearPlayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val bearPlayPending = PendingIntent.getActivity(
+            appCtx,
+            4927,
+            bearPlayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val dismissIntent = Intent(appCtx, EnoLiveAlertReceiver::class.java).apply {
             action = ACTION_DISMISS
         }
@@ -430,7 +440,7 @@ object EnoLiveAlertManager {
             .setColor(accentColor)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(false)
-            .setContentIntent(listenPending)
+            .setContentIntent(bearPlayPending)
             .setStyle(Notification.BigTextStyle().bigText(body))
 
         renderBearTile(appCtx, pose, phase)?.let { builder.setLargeIcon(it) }

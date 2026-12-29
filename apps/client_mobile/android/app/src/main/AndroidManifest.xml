@@ -132,6 +132,15 @@
             android:theme="@style/AssistOverlayTheme"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
+        <!-- Interactive pettable & draggable ENO bear playground from the Native Live Alert -->
+        <activity
+            android:name=".EnoLiveBearPlayActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/AssistOverlayTheme" />
+
         <!-- Android Default Digital Assistant (Settings -> Default apps -> Digital assistant app) -->
         <service
             android:name=".EnoVoiceInteractionService"

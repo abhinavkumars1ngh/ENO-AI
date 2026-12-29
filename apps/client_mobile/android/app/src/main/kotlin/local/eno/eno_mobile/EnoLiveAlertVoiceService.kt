@@ -66,6 +66,9 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         const val ACTION_SUBMIT_TEXT = "local.eno.eno_mobile.LIVE_ALERT_SUBMIT_TEXT"
         const val EXTRA_TYPED_TEXT = "eno_typed_text"
         const val ACTION_PET_BEAR = "local.eno.eno_mobile.LIVE_ALERT_PET_BEAR"
+        const val ACTION_BEAR_REACTION = "local.eno.eno_mobile.LIVE_ALERT_BEAR_REACTION"
+        const val EXTRA_REACTION_LINE = "eno_reaction_line"
+        const val EXTRA_REACTION_POSE = "eno_reaction_pose"
         const val ACTION_STOP_TURN = "local.eno.eno_mobile.LIVE_ALERT_STOP_TURN"
         const val ACTION_SHUTDOWN = "local.eno.eno_mobile.LIVE_ALERT_SHUTDOWN"
 
@@ -117,6 +120,24 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "submitTypedQuestion failed", t)
+            }
+        }
+
+        fun speakBearReaction(context: Context, line: String, pose: String = "happy") {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
+                action = ACTION_BEAR_REACTION
+                putExtra(EXTRA_REACTION_LINE, line)
+                putExtra(EXTRA_REACTION_POSE, pose)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "speakBearReaction failed: ${t.message}")
             }
         }
 
@@ -317,6 +338,24 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
                     stopRecognizerOnly()
                     tts?.stop()
                     submitTranscript(typed)
+                }
+            }
+            ACTION_BEAR_REACTION -> {
+                val line = intent?.getStringExtra(EXTRA_REACTION_LINE)?.trim().orEmpty()
+                val pose = intent?.getStringExtra(EXTRA_REACTION_POSE)?.trim().orEmpty().ifBlank { "happy" }
+                if (line.isNotBlank()) {
+                    pushCapsule(
+                        title = "eno.",
+                        body = line,
+                        chip = "eno.",
+                        pose = pose,
+                        phase = "idle",
+                    )
+                    val engine = tts
+                    if (engine != null && ttsReady) {
+                        configurePersonaVoice()
+                        engine.speak(line, TextToSpeech.QUEUE_FLUSH, null, "eno_bear_${System.currentTimeMillis()}")
+                    }
                 }
             }
             ACTION_PET_BEAR -> {
