@@ -74,6 +74,11 @@ class EnoSensorBridge(private val activity: Activity) :
                         result.success(null)
                     }
                     "startFloatingOverlay" -> {
+                        if (EnoLiveAlertManager.isNativeModePreferred(activity)) {
+                            EnoLiveAlertManager.startOrUpdate(activity)
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
                         if (!Settings.canDrawOverlays(activity)) {
                             result.success(false)
                             return@setMethodCallHandler

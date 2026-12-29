@@ -742,21 +742,6 @@ class _AssistOverlayState extends State<AssistOverlay> {
     final parsed = parseCameraRequest(answer);
     final cleanAnswer = parsed.cleanText;
 
-    if (parsed.requested && photo == null) {
-      _interaction.finishToIdle(expectedToken: procToken);
-      setState(() {
-        if (cleanAnswer.isNotEmpty) _reply = cleanAnswer;
-      });
-      if (cleanAnswer.isNotEmpty &&
-          _speakReplies &&
-          widget.answerOverride == null) {
-        await _speak(cleanAnswer, waitForCompletion: true);
-      }
-      if (!mounted) return;
-      await _openCameraForQuestion(trimmed);
-      return;
-    }
-
     _mascot.applyEmotionalContextFromText(cleanAnswer, isError: failed);
     if (failed) {
       _interaction.fail(cleanAnswer);

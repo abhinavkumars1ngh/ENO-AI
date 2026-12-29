@@ -2,6 +2,7 @@ package local.eno.eno_mobile
 
 import android.Manifest
 import android.app.NotificationManager
+import android.app.RemoteInput
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -47,6 +48,7 @@ class EnoLiveAlertVoiceService : Service() {
         private const val TAG = "ENO_LIVE_VOICE"
         const val ACTION_PIN = "local.eno.eno_mobile.LIVE_ALERT_PIN"
         const val ACTION_START_LISTEN = "local.eno.eno_mobile.LIVE_ALERT_START_LISTEN"
+        const val ACTION_SUBMIT_TEXT = "local.eno.eno_mobile.LIVE_ALERT_SUBMIT_TEXT"
         const val ACTION_STOP_TURN = "local.eno.eno_mobile.LIVE_ALERT_STOP_TURN"
         const val ACTION_SHUTDOWN = "local.eno.eno_mobile.LIVE_ALERT_SHUTDOWN"
 
@@ -154,6 +156,18 @@ class EnoLiveAlertVoiceService : Service() {
                     )
                 } else {
                     beginListeningSession()
+                }
+            }
+            ACTION_SUBMIT_TEXT -> {
+                val typed = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(EnoLiveAlertManager.KEY_TEXT_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (typed.isNotBlank()) {
+                    stopRecognizerOnly()
+                    tts?.stop()
+                    submitTranscript(typed)
                 }
             }
             ACTION_STOP_TURN -> {
@@ -437,13 +451,13 @@ class EnoLiveAlertVoiceService : Service() {
                 "I hit a snag answering that (${t.message?.take(60) ?: "check your AI Engine settings"})."
             }
 
-            val (cleanReply, wantsCamera) = stripCameraTag(rawAnswer)
+            val (cleanReply, _) = stripCameraTag(rawAnswer)
             val finalReply = cleanReply.ifBlank {
-                if (wantsCamera) "Let me take a look." else "I'm here — ask me again anytime."
+                "I'm here — ask me again anytime."
             }
 
             mainHandler.post {
-                speakAndDisplayReply(finalReply, wantsCamera)
+                speakAndDisplayReply(finalReply, openCameraAfter = false)
             }
         }
     }
@@ -466,7 +480,7 @@ class EnoLiveAlertVoiceService : Service() {
             val kcal = snap["calories"]
             "\n[Live Fitness Snapshot: steps=${s ?: "unknown"}, heartRateBpm=${hr ?: "unknown"}, sleep=${slp / 60}h ${slp % 60}m, kcal=${kcal ?: "unknown"}]"
         } else ""
-        return "You are ENO ($persona), a helpful voice-first personal AI companion. $tone If the user asks you to look at or read something with their camera, include [[ENO_CAMERA_REQUEST]] at the end of a short lead-in sentence.$healthContext"
+        return "You are ENO ($persona), a helpful voice-first personal AI companion. $tone Answer directly without asking to open a camera.$healthContext"
     }
 
     private fun queryCloudDirect(
@@ -581,7 +595,7 @@ class EnoLiveAlertVoiceService : Service() {
         }
     }
 
-    private fun onFinishSpeaking(reply: String, openCameraAfter: Boolean) {
+    private fun onFinishSpeaking(reply: String, @Suppress("UNUSED_PARAMETER") openCameraAfter: Boolean) {
         pushCapsule(
             title = "eno.",
             body = reply,
@@ -590,13 +604,6 @@ class EnoLiveAlertVoiceService : Service() {
             phase = "idle",
         )
         EnoLiveAlertManager.startBearAnimation(this, listOf("happy", "waving"))
-        if (openCameraAfter) {
-            val cam = Intent(this, EnoAssistActivity::class.java).apply {
-                putExtra("eno_action", "photo")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            try { startActivity(cam) } catch (_: Throwable) {}
-        }
     }
 
     private fun pushCapsule(

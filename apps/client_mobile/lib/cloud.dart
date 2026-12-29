@@ -134,9 +134,10 @@ List<Map<String, Object>> cloudMessages(
   final style = mode == 'Academic'
       ? 'Explain carefully, distinguish evidence from inference and help the user learn.'
       : 'Give warm, concise conversational replies.';
-  final cameraInstruction = allowCameraRequest && photo == null
-      ? " If the answer needs a view of the physical scene or an unseen photo, reply with exactly $cameraRequest to offer the camera. Never claim to see an absent image."
-      : "";
+  // Never ask the LLM to emit [[ENO_CAMERA_REQUEST]] automatically; small models
+  // frequently hallucinate it on normal questions and cause unwanted camera popups.
+  // Camera is opened only on explicit user button tap or explicit "take a photo" request.
+  const cameraInstruction = '';
   return [
     {
       'role': 'system',

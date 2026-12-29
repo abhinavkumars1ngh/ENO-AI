@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -46,6 +49,7 @@ object EnoLiveAlertManager {
     const val MODE_NATIVE_LIVE = "native_live"
     const val MODE_CUSTOM_OVERLAY = "custom_overlay"
     const val ACTION_DISMISS = "local.eno.eno_mobile.DISMISS_LIVE_ALERT"
+    const val KEY_TEXT_REPLY = "eno_live_reply_text"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val medallionCache = ConcurrentHashMap<String, Bitmap>()
@@ -168,36 +172,51 @@ object EnoLiveAlertManager {
         }
     }
 
-    /** Crisp nearest-neighbor ENO pixel bear on a dark obsidian medallion + state ring. */
-    private fun getBearMedallion(context: Context, pose: String): Bitmap? {
+    /**
+     * Screenshot-2-style obsidian rounded-square pixel ENO bear tile with subtle
+     * warm border and floating animated expression particle (? / ✦ / wave).
+     */
+    private fun getBearMedallion(context: Context, pose: String, phase: String = "idle"): Bitmap? {
         val safePose = when (pose) {
             "listening", "thinking", "waving", "happy", "celebrating", "neutral" -> pose
             else -> "happy"
         }
-        medallionCache[safePose]?.let { if (!it.isRecycled) return it }
+        val cacheKey = "${safePose}_$phase"
+        medallionCache[cacheKey]?.let { if (!it.isRecycled) return it }
         return try {
             context.assets.open("flutter_assets/assets/bear/$safePose.png").use { stream ->
                 val raw = BitmapFactory.decodeStream(stream) ?: return null
-                val size = 128
+                val size = 192
                 val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(out)
+                val rect = RectF(4f, 4f, size - 4f, size - 4f)
+                val radius = 44f
+
+                // Deep obsidian card surface matching ENO's signature dark island
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#111214")
+                    color = Color.parseColor("#0E0D0B")
                     style = Paint.Style.FILL
                 }
-                canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
-                val ringColor = when (safePose) {
+                canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+                // Subtle warm gold / sage / indigo rim
+                val rimColor = when (phase) {
                     "listening" -> Color.parseColor("#5FA582")
                     "thinking" -> Color.parseColor("#8DA2E8")
-                    else -> Color.parseColor("#E5B84E")
+                    else -> Color.parseColor("#3D3526")
                 }
                 val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = ringColor
+                    color = rimColor
                     style = Paint.Style.STROKE
-                    strokeWidth = 6f
+                    strokeWidth = 4f
                 }
-                canvas.drawCircle(size / 2f, size / 2f, size / 2f - 3f, ringPaint)
-                val pad = 16
+                canvas.drawRoundRect(rect, radius, radius, ringPaint)
+
+                // Crisp nearest-neighbor ENO pixel bear
+                val padLeft = 28
+                val padTop = 34
+                val padRight = 24
+                val padBottom = 18
                 val pixelPaint = Paint().apply {
                     isFilterBitmap = false
                     isDither = false
@@ -205,16 +224,47 @@ object EnoLiveAlertManager {
                 canvas.drawBitmap(
                     raw,
                     Rect(0, 0, raw.width, raw.height),
-                    Rect(pad, pad, size - pad, size - pad),
+                    Rect(padLeft, padTop, size - padRight, size - padBottom),
                     pixelPaint,
                 )
                 raw.recycle()
-                medallionCache[safePose] = out
+
+                // Floating personality particle in top-left corner (like '?' in Screenshot 2)
+                val particle = when {
+                    phase == "thinking" || safePose == "thinking" -> "?"
+                    phase == "listening" || safePose == "listening" -> "♪"
+                    safePose == "waving" || safePose == "celebrating" -> "✦"
+                    else -> "·"
+                }
+                val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = when (phase) {
+                        "listening" -> Color.parseColor("#7ED4A8")
+                        "thinking" -> Color.parseColor("#E5B84E")
+                        else -> Color.parseColor("#E5B84E")
+                    }
+                    textSize = 36f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                canvas.drawText(particle, 22f, 44f, particlePaint)
+
+                medallionCache[cacheKey] = out
                 out
             }
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun buildStatusSubText(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val engine = prefs.getString("cfg_engine_mode", "cloud") ?: "cloud"
+        val persona = prefs.getString("cfg_persona", "Lewis") ?: "Lewis"
+        val engineLabel = if (engine.equals("inPhone", ignoreCase = true)) {
+            "InPhone · Offline"
+        } else {
+            "Cloud · Live"
+        }
+        return "$engineLabel · $persona · British"
     }
 
     private fun getTinyTrackerIcon(context: Context): Icon? {
@@ -294,16 +344,27 @@ object EnoLiveAlertManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val photoIntent = Intent(appCtx, EnoAssistActivity::class.java).apply {
-            putExtra("eno_action", "photo")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // Inline "Type" RemoteInput right inside the Native Live Alert card (zero Activity!)
+        val typeIntent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
+            action = EnoLiveAlertVoiceService.ACTION_SUBMIT_TEXT
         }
-        val photoPending = PendingIntent.getActivity(
-            appCtx,
-            4922,
-            photoIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val mutableFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val typePending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(appCtx, 4925, typeIntent, mutableFlags)
+        } else {
+            PendingIntent.getService(appCtx, 4925, typeIntent, mutableFlags)
+        }
+        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel("Ask ENO anything...")
+            .build()
+        val typeAction = Notification.Action.Builder(null, "Type", typePending)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
 
         val dismissIntent = Intent(appCtx, EnoLiveAlertReceiver::class.java).apply {
             action = ACTION_DISMISS
@@ -328,10 +389,13 @@ object EnoLiveAlertManager {
             else -> Color.parseColor("#E5B84E")
         }
 
+        val subText = buildStatusSubText(appCtx)
+
         builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_eno_stat)
             .setContentTitle(title)
             .setContentText(body)
+            .setSubText(subText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_STATUS)
@@ -341,11 +405,12 @@ object EnoLiveAlertManager {
             .setShowWhen(false)
             .setContentIntent(listenPending)
 
-        getBearMedallion(appCtx, pose)?.let { builder.setLargeIcon(it) }
+        getBearMedallion(appCtx, pose, phase)?.let { builder.setLargeIcon(it) }
 
         if (Build.VERSION.SDK_INT >= 36) {
             builder.addExtras(Bundle().apply {
                 putBoolean("android.requestPromotedOngoing", true)
+                putBoolean("oplus_smallicon_use_app_icon", false)
             })
             builder.setShortCriticalText(lastChipText)
 
@@ -369,24 +434,25 @@ object EnoLiveAlertManager {
             builder.setStyle(Notification.BigTextStyle().bigText(body))
             builder.addExtras(Bundle().apply {
                 putBoolean("android.requestPromotedOngoing", true)
+                putBoolean("oplus_smallicon_use_app_icon", false)
             })
         }
 
-        // Context-aware capsule controls!
+        // Context-aware capsule controls (no unwanted Camera auto-prompts; inline Type!)
         when (phase) {
             "listening" -> {
                 builder.addAction(Notification.Action.Builder(null, "Done", stopTurnPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Camera", photoPending).build())
+                builder.addAction(typeAction)
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             "thinking", "speaking" -> {
+                builder.addAction(Notification.Action.Builder(null, "Ask again", listenPending).build())
+                builder.addAction(typeAction)
                 builder.addAction(Notification.Action.Builder(null, "Stop", stopTurnPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Ask Again", listenPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             else -> {
                 builder.addAction(Notification.Action.Builder(null, "Talk", listenPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Camera", photoPending).build())
+                builder.addAction(typeAction)
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
         }

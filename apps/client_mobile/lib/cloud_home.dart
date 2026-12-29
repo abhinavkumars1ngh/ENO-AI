@@ -1087,20 +1087,6 @@ class _CloudHomeState extends State<CloudHome> with WidgetsBindingObserver {
       if (!mounted || turn != work) return;
       final parsed = parseCameraRequest(answer);
       final cleanAnswer = parsed.cleanText;
-      if (parsed.requested && decision == null) {
-        setState(() {
-          turn = null;
-          status = cleanAnswer.isNotEmpty
-              ? cleanAnswer
-              : 'A photo would help with this question.';
-        });
-        if (cleanAnswer.isNotEmpty && (voiceView || speakChatReplies)) {
-          await _read(cleanAnswer);
-        }
-        if (!mounted) return;
-        await _offerPhoto(draft);
-        return;
-      }
       setState(() {
         history.addAll([ChatLine(true, draft), ChatLine(false, cleanAnswer)]);
         if (history.length > 24) history.removeRange(0, 2);

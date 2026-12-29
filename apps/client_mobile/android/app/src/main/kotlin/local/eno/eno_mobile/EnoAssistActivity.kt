@@ -70,14 +70,18 @@ class EnoAssistActivity : FlutterActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        // Start directly in compact pill bounds (or invisible 1x1 host when Native Live Alert mode is selected).
-        if (EnoLiveAlertManager.isNativeModePreferred(this)) {
-            EnoLiveAlertManager.startOrUpdate(
-                this,
-                status = "eno.  ·  Listening",
-                body = "Listening to you...",
-                chipText = "Listening",
-            )
+        // Hard-redirect to Native Live Alert headless voice loop whenever Native mode is
+        // preferred (unless user explicitly tapped a Photo button). Prevents the old custom
+        // overlay card from EVER popping up on Power-button, ACTION_ASSIST, or widget taps!
+        val explicitPhoto = intent?.getStringExtra("eno_action") == "photo" ||
+            intent?.getStringExtra("eno_assist_action") == "photo"
+        if (EnoLiveAlertManager.isNativeModePreferred(this) && !explicitPhoto) {
+            Log.i(TAG, "Native Live Alert mode active -> redirecting to headless voice service")
+            EnoLiveAlertVoiceService.startListening(this)
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
         }
         applyWindowBounds(widthDp = 232f, heightDp = 48f, focusable = false, compact = true)
     }
@@ -199,8 +203,16 @@ class EnoAssistActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        initialAction = intent.getStringExtra("eno_assist_action")
+        val act = intent.getStringExtra("eno_assist_action")
             ?: intent.getStringExtra("eno_action")
+        if (EnoLiveAlertManager.isNativeModePreferred(this) && act != "photo") {
+            EnoLiveAlertVoiceService.startListening(this)
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
+        initialAction = act
     }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {

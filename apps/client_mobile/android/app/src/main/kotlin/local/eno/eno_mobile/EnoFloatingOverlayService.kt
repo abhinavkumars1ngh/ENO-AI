@@ -169,6 +169,12 @@ class EnoFloatingOverlayService : Service(), SensorEventListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Never draw the old custom overlay window when Native Live Alert mode is active.
+        if (EnoLiveAlertManager.isNativeModePreferred(this)) {
+            EnoLiveAlertManager.startOrUpdate(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (rootView == null) {
             attachDynamicIslandOverlay()
             registerLightweightMotion()

@@ -15,7 +15,7 @@ final _abstractLook = RegExp(
 );
 
 final _visualRequest = RegExp(
-  r"\b(?:look at (?:this|me|my|the (?:photo|picture|meal|food|dish|plate|sign|label|screen|chart|graph|error(?: message)?|receipt|menu|page|document))|take a look(?:\s*[?.!]*$| at (?:this|my|me))|(?:open|use) (?:your |the |my )?camera|(?:take|snap) (?:a |the )?(?:photo|picture)|(?:can|could) you see(?:\s*[?.!]*$| (?:this|me|my|what|it)\b)|see my (?:meal|food|plate|dish|outfit|hand)|check my (?:meal|food|plate|dish|outfit)|is this (?:meal|food|dish|plate) healthy|what (?:am i|i am|i'm) (?:holding|wearing|showing|looking at)|what do you see|(?:read|identify|describe) (?:this|my) (?:label|sign|text|photo|picture|object|receipt|menu|screen|error(?: message)?|chart|page|note)|(?:can you |could you |please )?read this\s*[?.!]*$|(?:explain|summarize|analyze|analyse) this (?:chart|graph|diagram|slide|table|label|sign|screen|error(?: message)?|receipt)|does this look (?:ok|okay|right)|how (?:is|does) my (?:meal|outfit|food)\b|how's my meal|what(?:'s| is) this(?:\s*[?.!]*$| (?:thing|object|in my hand)\b))",
+  r"\b(?:(?:open|launch|start|use) (?:your |the |my )?camera|(?:take|snap|capture) (?:a |the )?(?:photo|picture|pic)|scan (?:this|it) with (?:my |the )?camera)\b",
   caseSensitive: false,
 );
 
