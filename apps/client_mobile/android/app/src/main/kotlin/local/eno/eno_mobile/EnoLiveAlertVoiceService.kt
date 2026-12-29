@@ -566,6 +566,7 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
             val model = prefs.getString("cfg_cloud_model", "") ?: ""
             val persona = prefs.getString("cfg_persona", "Lewis") ?: "Lewis"
             val respMode = prefs.getString("cfg_response_mode", "Normal") ?: "Normal"
+            Log.i(TAG, "Inference config: engine=$engineMode provider=$provider model=$model hasKey=${apiKey.isNotBlank()}")
 
             val sysPrompt = buildSystemPrompt(persona, respMode, question)
             val rawAnswer = try {
@@ -637,23 +638,89 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         systemPrompt: String,
         question: String,
     ): String {
-        if (apiKey.isBlank()) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
             return "Add your Cloud API key in ENO Settings → General (or switch AI Engine to InPhone for offline mode)."
         }
-        val endpoint = when (provider.lowercase(Locale.ROOT)) {
-            "gemini" -> "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        val prov = provider.trim().lowercase(Locale.ROOT)
+        val rawModel = model.trim()
+
+        // Google AI Studio / Gemini / Hosted Gemma 4 — use native :generateContent
+        // (matching Flutter's CloudTurn._send; OpenAI-compat endpoint returns HTTP 400
+        // for gemma-4-* and gemini-4-live!).
+        if (prov == "gemini") {
+            val nativeModel = when {
+                rawModel.isBlank() || rawModel == "gemini-4-live" -> "gemini-2.5-flash"
+                else -> rawModel
+            }
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$nativeModel:generateContent"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            val genCfg = JSONObject().apply {
+                put("maxOutputTokens", 512)
+                if (nativeModel.startsWith("gemma-4-")) {
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+                }
+            }
+            val payload = JSONObject().apply {
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                )
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", question))),
+                    ),
+                )
+                put("generationConfig", genCfg)
+            }.toString()
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+            if (code !in 200..299) {
+                Log.w(TAG, "Gemini REST HTTP $code (model=$nativeModel): ${raw.take(240)}")
+                return "Google Gemini returned HTTP $code for $nativeModel. Check your key or model in Settings."
+            }
+            val json = JSONObject(raw)
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t)
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        val endpoint = when (prov) {
             "groq" -> "https://api.groq.com/openai/v1/chat/completions"
             "claude" -> "https://api.anthropic.com/v1/messages"
             "openrouter" -> "https://openrouter.ai/api/v1/chat/completions"
             else -> "https://api.modeluxai.com/v1/chat/completions"
         }
-        val effectiveModel = model.ifBlank {
-            when (provider.lowercase(Locale.ROOT)) {
-                "gemini" -> "gemini-2.5-flash"
+        val effectiveModel = rawModel.ifBlank {
+            when (prov) {
                 "groq" -> "llama-3.3-70b-versatile"
                 "claude" -> "claude-3-5-haiku-latest"
                 "openrouter" -> "openai/gpt-4o-mini"
-                else -> "gpt-4o-mini"
+                else -> "bansos/deepseek-v4.1-flash"
             }
         }
 
@@ -663,15 +730,15 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
             readTimeout = 30_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            if (provider.equals("claude", true)) {
-                setRequestProperty("x-api-key", apiKey)
+            if (prov == "claude") {
+                setRequestProperty("x-api-key", cleanKey)
                 setRequestProperty("anthropic-version", "2023-06-01")
             } else {
-                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Authorization", "Bearer $cleanKey")
             }
         }
 
-        val bodyJson = if (provider.equals("claude", true)) {
+        val bodyJson = if (prov == "claude") {
             JSONObject().apply {
                 put("model", effectiveModel)
                 put("max_tokens", 512)
@@ -697,10 +764,11 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val raw = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
         if (code !in 200..299) {
-            return "Cloud provider returned HTTP $code. Check your API key or model in Settings."
+            Log.w(TAG, "Cloud HTTP $code (provider=$prov, model=$effectiveModel): ${raw.take(240)}")
+            return "Cloud provider ($prov) returned HTTP $code for $effectiveModel. Check your API key or model in Settings."
         }
         val json = JSONObject(raw)
-        return if (provider.equals("claude", true)) {
+        return if (prov == "claude") {
             json.optJSONArray("content")?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
         } else {
             json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
