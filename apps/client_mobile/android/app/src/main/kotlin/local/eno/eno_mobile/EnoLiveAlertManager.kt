@@ -383,13 +383,13 @@ object EnoLiveAlertManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val petIntent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
-            action = EnoLiveAlertVoiceService.ACTION_PET_BEAR
+        val typeIntent = Intent(appCtx, EnoLiveTypeActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val petPending = PendingIntent.getService(
+        val typePending = PendingIntent.getActivity(
             appCtx,
-            4926,
-            petIntent,
+            4925,
+            typeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -443,21 +443,21 @@ object EnoLiveAlertManager {
             builder.setShortCriticalText(lastChipText)
         }
 
-        // Clean 3-button controls (no green progress bar, no dropped RemoteInput actions)
+        // Clean 3-button controls with reliable native Type pill on ColorOS 16
         when (phase) {
             "listening" -> {
                 builder.addAction(Notification.Action.Builder(null, "Done", stopTurnPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Pet", petPending).build())
+                builder.addAction(Notification.Action.Builder(null, "Type", typePending).build())
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             "thinking", "speaking" -> {
                 builder.addAction(Notification.Action.Builder(null, "Ask again", listenPending).build())
+                builder.addAction(Notification.Action.Builder(null, "Type", typePending).build())
                 builder.addAction(Notification.Action.Builder(null, "Stop", stopTurnPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
             else -> {
                 builder.addAction(Notification.Action.Builder(null, "Talk", listenPending).build())
-                builder.addAction(Notification.Action.Builder(null, "Pet", petPending).build())
+                builder.addAction(Notification.Action.Builder(null, "Type", typePending).build())
                 builder.addAction(Notification.Action.Builder(null, "Hide", dismissPending).build())
             }
         }

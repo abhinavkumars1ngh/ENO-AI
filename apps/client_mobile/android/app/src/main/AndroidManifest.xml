@@ -122,6 +122,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Ultra-fast native bottom typing bar launched from the Native Live Alert "Type" button -->
+        <activity
+            android:name=".EnoLiveTypeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/AssistOverlayTheme"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
         <!-- Android Default Digital Assistant (Settings -> Default apps -> Digital assistant app) -->
         <service
             android:name=".EnoVoiceInteractionService"

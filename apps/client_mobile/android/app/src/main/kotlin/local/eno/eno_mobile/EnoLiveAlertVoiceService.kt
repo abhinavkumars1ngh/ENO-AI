@@ -64,6 +64,7 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
         const val ACTION_PIN = "local.eno.eno_mobile.LIVE_ALERT_PIN"
         const val ACTION_START_LISTEN = "local.eno.eno_mobile.LIVE_ALERT_START_LISTEN"
         const val ACTION_SUBMIT_TEXT = "local.eno.eno_mobile.LIVE_ALERT_SUBMIT_TEXT"
+        const val EXTRA_TYPED_TEXT = "eno_typed_text"
         const val ACTION_PET_BEAR = "local.eno.eno_mobile.LIVE_ALERT_PET_BEAR"
         const val ACTION_STOP_TURN = "local.eno.eno_mobile.LIVE_ALERT_STOP_TURN"
         const val ACTION_SHUTDOWN = "local.eno.eno_mobile.LIVE_ALERT_SHUTDOWN"
@@ -97,6 +98,25 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "startListening failed", t)
+            }
+        }
+
+        fun submitTypedQuestion(context: Context, question: String) {
+            val clean = question.trim()
+            if (clean.isEmpty()) return
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, EnoLiveAlertVoiceService::class.java).apply {
+                action = ACTION_SUBMIT_TEXT
+                putExtra(EXTRA_TYPED_TEXT, clean)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "submitTypedQuestion failed", t)
             }
         }
 
@@ -286,11 +306,13 @@ class EnoLiveAlertVoiceService : Service(), SensorEventListener {
                 }
             }
             ACTION_SUBMIT_TEXT -> {
-                val typed = RemoteInput.getResultsFromIntent(intent)
+                val direct = intent?.getStringExtra(EXTRA_TYPED_TEXT)?.trim().orEmpty()
+                val remote = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(EnoLiveAlertManager.KEY_TEXT_REPLY)
                     ?.toString()
                     ?.trim()
                     .orEmpty()
+                val typed = direct.ifBlank { remote }
                 if (typed.isNotBlank()) {
                     stopRecognizerOnly()
                     tts?.stop()
