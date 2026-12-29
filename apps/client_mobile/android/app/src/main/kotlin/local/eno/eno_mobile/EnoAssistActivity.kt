@@ -150,10 +150,10 @@ class EnoAssistActivity : FlutterActivity() {
         val nativeLiveMode = EnoLiveAlertManager.isNativeModePreferred(this)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        // When Native ColorOS/Android 16 Live Alert is enabled, hide the custom compact
-        // pill (1x1) so ONLY the system's native punch-hole Live Alert capsule appears!
-        val targetW = if (nativeLiveMode && compact) 1 else dp(widthDp).coerceIn(dp(180f), screenW)
-        val targetH = if (nativeLiveMode && compact) 1 else dp(heightDp).coerceIn(dp(44f), (screenH * 0.68f).toInt())
+        // Always render ENO's full, lively, animated Dynamic Island during active
+        // Power-button / voice sessions (Listening, Thinking, Speaking, Expanded)!
+        val targetW = dp(widthDp).coerceIn(dp(180f), screenW)
+        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.68f).toInt())
 
         // Strict idempotency: skip WindowManager relayout when bounds are unchanged.
         if (targetW == lastBoundsW &&
@@ -179,12 +179,7 @@ class EnoAssistActivity : FlutterActivity() {
         } else {
             0
         }
-        lp.y = if (nativeLiveMode && !compact) {
-            // Sit cleanly below the native ColorOS Live Alert capsule when expanded
-            computeCutoutTopY(compact = false) + dp(12f)
-        } else {
-            computeCutoutTopY(compact)
-        }
+        lp.y = computeCutoutTopY(compact)
         lp.dimAmount = 0f
 
         // Always keep the foreground Activity window focusable (prevents Android
