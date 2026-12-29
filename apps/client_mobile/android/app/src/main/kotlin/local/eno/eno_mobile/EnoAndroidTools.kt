@@ -377,6 +377,14 @@ class EnoAndroidTools(private val activity: Activity) {
                     "getLiveAlertStatus" -> {
                         safeSuccess(result, EnoLiveAlertManager.getStatus(activity))
                     }
+                    "setIslandMode" -> {
+                        val mode = call.argument<String>("mode") ?: EnoLiveAlertManager.MODE_CUSTOM_OVERLAY
+                        EnoLiveAlertManager.setPreferredMode(activity, mode)
+                        if (mode == EnoLiveAlertManager.MODE_CUSTOM_OVERLAY) {
+                            EnoLiveAlertManager.dismissCapsuleOnly(activity)
+                        }
+                        safeSuccess(result, EnoLiveAlertManager.getStatus(activity))
+                    }
                     "startLiveAlert" -> {
                         val status = call.argument<String>("status")
                         val body = call.argument<String>("body")
@@ -390,7 +398,7 @@ class EnoAndroidTools(private val activity: Activity) {
                         )
                     }
                     "stopLiveAlert" -> {
-                        EnoLiveAlertManager.stop(activity)
+                        EnoLiveAlertManager.dismissCapsuleOnly(activity)
                         safeSuccess(result, EnoLiveAlertManager.getStatus(activity))
                     }
                     "openLiveAlertSettings" -> {

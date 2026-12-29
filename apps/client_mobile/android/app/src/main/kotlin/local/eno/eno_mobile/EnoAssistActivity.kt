@@ -70,11 +70,11 @@ class EnoAssistActivity : FlutterActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        // Start directly in compact pill bounds (or invisible 1x1 host when Native Live Alert is active).
-        if (EnoLiveAlertManager.isActive(this)) {
+        // Start directly in compact pill bounds (or invisible 1x1 host when Native Live Alert mode is selected).
+        if (EnoLiveAlertManager.isNativeModePreferred(this)) {
             EnoLiveAlertManager.startOrUpdate(
                 this,
-                status = "ENO · Listening...",
+                status = "eno.  ·  Listening",
                 body = "Listening to you...",
                 chipText = "Listening",
             )
@@ -90,8 +90,8 @@ class EnoAssistActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (EnoLiveAlertManager.isActive(this)) {
-            EnoLiveAlertManager.syncIfActive(
+        if (EnoLiveAlertManager.isNativeModePreferred(this)) {
+            EnoLiveAlertManager.syncIfNativeMode(
                 this,
                 status = lastStatusLabel,
                 reply = lastReplyText,
@@ -147,7 +147,7 @@ class EnoAssistActivity : FlutterActivity() {
         focusable: Boolean,
         compact: Boolean,
     ) {
-        val nativeLiveMode = EnoLiveAlertManager.isActive(this)
+        val nativeLiveMode = EnoLiveAlertManager.isNativeModePreferred(this)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         // When Native ColorOS/Android 16 Live Alert is enabled, hide the custom compact
@@ -241,7 +241,7 @@ class EnoAssistActivity : FlutterActivity() {
                             status = lastStatusLabel,
                             reply = lastReplyText,
                         )
-                        EnoLiveAlertManager.syncIfActive(
+                        EnoLiveAlertManager.syncIfNativeMode(
                             this,
                             status = lastStatusLabel,
                             reply = lastReplyText,
@@ -251,8 +251,8 @@ class EnoAssistActivity : FlutterActivity() {
                     "handOffToOverlay" -> {
                         lastStatusLabel = call.argument<String>("status") ?: "eno."
                         lastReplyText = call.argument<String>("reply") ?: ""
-                        if (EnoLiveAlertManager.isActive(this)) {
-                            EnoLiveAlertManager.syncIfActive(
+                        if (EnoLiveAlertManager.isNativeModePreferred(this)) {
+                            EnoLiveAlertManager.syncIfNativeMode(
                                 this,
                                 status = lastStatusLabel,
                                 reply = lastReplyText,

@@ -7,8 +7,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,34 +23,60 @@ import android.util.Log
  * Native Android 16 (API 36) Live Updates / ColorOS 16 Live Alerts (Fluid Cloud)
  * capsule manager.
  *
- * Uses Android's official Promoted Ongoing Notification API
- * (`POST_PROMOTED_NOTIFICATIONS`, `setRequestPromotedOngoing(true)`,
- * `setShortCriticalText(...)`) with a standard promotable style (no RemoteViews)
- * so ColorOS 16 & Android 16 render ENO natively inside the system Dynamic Island
- * around the punch-hole camera without blocking the notification shade!
+ * Strictly separates:
+ * - `KEY_MODE` ("native_live" vs "custom_overlay"): persisted user preference,
+ *   NEVER flipped when the user taps Dismiss/Hide on a notification.
+ * - `KEY_VISIBLE`: whether the Live Alert capsule is currently posted.
  */
 object EnoLiveAlertManager {
     private const val TAG = "ENO_LIVE_ALERT"
     private const val CHANNEL_ID = "eno_live_alert_capsule"
     private const val NOTIF_ID = 4920
     private const val PREFS = "eno_live_alert_prefs"
-    private const val KEY_ACTIVE = "live_alert_active"
+    private const val KEY_MODE = "island_preferred_mode" // "native_live" | "custom_overlay"
+    private const val KEY_VISIBLE = "live_alert_visible"
+    const val MODE_NATIVE_LIVE = "native_live"
+    const val MODE_CUSTOM_OVERLAY = "custom_overlay"
     const val ACTION_DISMISS = "local.eno.eno_mobile.DISMISS_LIVE_ALERT"
 
     @Volatile
-    private var lastTitle: String = "ENO · Ready"
+    private var lastTitle: String = "eno."
 
     @Volatile
-    private var lastBody: String = "Tap Talk or this capsule anytime to speak with ENO."
+    private var lastBody: String = "Ready when you are."
 
     @Volatile
-    private var lastChipText: String = "ENO"
+    private var lastChipText: String = "eno."
+
+    @Volatile
+    private var cachedBearMedallion: Bitmap? = null
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 36
 
-    fun isActive(context: Context): Boolean {
+    fun getPreferredMode(context: Context): String {
+        val defaultMode = if (isSupported()) MODE_NATIVE_LIVE else MODE_CUSTOM_OVERLAY
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ACTIVE, false)
+            .getString(KEY_MODE, defaultMode) ?: defaultMode
+    }
+
+    fun isNativeModePreferred(context: Context): Boolean =
+        isSupported() && getPreferredMode(context) == MODE_NATIVE_LIVE
+
+    fun setPreferredMode(context: Context, mode: String) {
+        val clean = if (mode == MODE_NATIVE_LIVE && isSupported()) {
+            MODE_NATIVE_LIVE
+        } else {
+            MODE_CUSTOM_OVERLAY
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MODE, clean)
+            .apply()
+    }
+
+    fun isVisible(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VISIBLE, false)
     }
 
     fun canPostPromoted(context: Context): Boolean {
@@ -69,7 +99,6 @@ object EnoLiveAlertManager {
             }
             context.startActivity(intent)
         } catch (_: Throwable) {
-            // Fallback to app notification settings
             try {
                 val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -86,6 +115,46 @@ object EnoLiveAlertManager {
         }
     }
 
+    /** Renders crisp nearest-neighbor ENO pixel bear on a warm cream circular medallion. */
+    private fun getBearMedallion(context: Context): Bitmap? {
+        cachedBearMedallion?.let { if (!it.isRecycled) return it }
+        return try {
+            context.assets.open("flutter_assets/assets/bear/happy.png").use { stream ->
+                val raw = BitmapFactory.decodeStream(stream) ?: return null
+                val size = 128
+                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#FAF6ED")
+                    style = Paint.Style.FILL
+                }
+                canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#E5B84E")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 5f
+                }
+                canvas.drawCircle(size / 2f, size / 2f, size / 2f - 2.5f, ringPaint)
+                val pad = 18
+                val pixelPaint = Paint().apply {
+                    isFilterBitmap = false // Crisp nearest-neighbor pixel art!
+                    isDither = false
+                }
+                canvas.drawBitmap(
+                    raw,
+                    Rect(0, 0, raw.width, raw.height),
+                    Rect(pad, pad, size - pad, size - pad),
+                    pixelPaint,
+                )
+                raw.recycle()
+                cachedBearMedallion = out
+                out
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun startOrUpdate(
         context: Context,
         status: String? = null,
@@ -99,7 +168,8 @@ object EnoLiveAlertManager {
 
         appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_ACTIVE, true)
+            .putString(KEY_MODE, MODE_NATIVE_LIVE)
+            .putBoolean(KEY_VISIBLE, true)
             .apply()
 
         val nm = appCtx.getSystemService(NotificationManager::class.java)
@@ -171,31 +241,17 @@ object EnoLiveAlertManager {
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setColor(Color.parseColor("#24483C"))
+            .setColor(Color.parseColor("#E5B84E"))
             .setWhen(System.currentTimeMillis())
             .setShowWhen(false)
             .setContentIntent(talkPending)
             .addExtras(extras)
-            .addAction(
-                Notification.Action.Builder(null, "Talk", talkPending).build(),
-            )
-            .addAction(
-                Notification.Action.Builder(null, "Photo", photoPending).build(),
-            )
-            .addAction(
-                Notification.Action.Builder(null, "Hide", dismissPending).build(),
-            )
+            .addAction(Notification.Action.Builder(null, "Talk", talkPending).build())
+            .addAction(Notification.Action.Builder(null, "Camera", photoPending).build())
+            .addAction(Notification.Action.Builder(null, "Dismiss", dismissPending).build())
 
-        // Attach crisp ENO bear large icon if available
-        try {
-            appCtx.assets.open("flutter_assets/assets/bear/happy.png").use { stream ->
-                BitmapFactory.decodeStream(stream)?.let { bmp ->
-                    builder.setLargeIcon(bmp)
-                }
-            }
-        } catch (_: Throwable) {}
+        getBearMedallion(appCtx)?.let { builder.setLargeIcon(it) }
 
-        // Apply official Android 16 (API 36) Live Update / Promoted Ongoing builder methods
         if (Build.VERSION.SDK_INT >= 36) {
             runCatching {
                 builder.javaClass
@@ -217,7 +273,7 @@ object EnoLiveAlertManager {
                 (notif.javaClass.getMethod("hasPromotableCharacteristics").invoke(notif) as? Boolean) == true
             }.getOrDefault(false)
         }
-        Log.i(TAG, "Posting ENO Live Alert (api=${Build.VERSION.SDK_INT}, canPostPromoted=${canPostPromoted(appCtx)}, promotable=$promotable, chip=$lastChipText)")
+        Log.i(TAG, "Posted ENO Live Alert (promotable=$promotable, chip=$lastChipText, title=$lastTitle)")
 
         try {
             nm.notify(NOTIF_ID, notif)
@@ -232,28 +288,38 @@ object EnoLiveAlertManager {
         )
     }
 
-    fun syncIfActive(context: Context, status: String, reply: String) {
-        if (!isActive(context)) return
-        val cleanStatus = status.trim().ifBlank { "Ready" }
+    fun syncIfNativeMode(context: Context, status: String, reply: String) {
+        if (!isNativeModePreferred(context)) return
+        val cleanStatus = status.trim().ifBlank { "eno." }
         val chip = when {
             cleanStatus.contains("listen", true) -> "Listening"
             cleanStatus.contains("think", true) -> "Thinking"
             cleanStatus.contains("speak", true) -> "Speaking"
-            else -> "ENO"
+            else -> "eno."
         }
+        val title = if (cleanStatus.equals("eno.", true) || cleanStatus.equals("ready", true)) {
+            "eno."
+        } else {
+            "eno.  ·  $cleanStatus"
+        }
+        val cleanReply = reply.trim().ifBlank { "Ready when you are." }
         startOrUpdate(
             context = context,
-            status = "ENO · $cleanStatus",
-            body = reply.trim().ifBlank { "Tap Talk or this capsule anytime to speak with ENO." },
+            status = title,
+            body = cleanReply,
             chipText = chip,
         )
     }
 
-    fun stop(context: Context) {
+    /**
+     * Hides/dismisses the current Live Alert capsule WITHOUT changing the user's
+     * preferred mode! Pressing Power button again will still launch Native Live Alert.
+     */
+    fun dismissCapsuleOnly(context: Context) {
         val appCtx = context.applicationContext
         appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_ACTIVE, false)
+            .putBoolean(KEY_VISIBLE, false)
             .apply()
         try {
             appCtx.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
@@ -263,7 +329,8 @@ object EnoLiveAlertManager {
     fun getStatus(context: Context): Map<String, Any?> {
         return mapOf(
             "supported" to isSupported(),
-            "active" to isActive(context),
+            "mode" to getPreferredMode(context),
+            "active" to isVisible(context),
             "canPostPromoted" to canPostPromoted(context),
             "sdkInt" to Build.VERSION.SDK_INT,
         )
@@ -273,7 +340,7 @@ object EnoLiveAlertManager {
 class EnoLiveAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action == EnoLiveAlertManager.ACTION_DISMISS) {
-            EnoLiveAlertManager.stop(context)
+            EnoLiveAlertManager.dismissCapsuleOnly(context)
         }
     }
 }

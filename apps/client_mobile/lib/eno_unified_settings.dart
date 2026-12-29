@@ -84,6 +84,7 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
 
   // Native Android 16 / ColorOS 16 Live Alerts state
   bool _liveAlertSupported = false;
+  String _islandMode = 'custom_overlay'; // 'native_live' | 'custom_overlay'
   bool _liveAlertActive = false;
   bool _liveAlertPromotedAllowed = false;
   String _liveAlertNote = '';
@@ -130,6 +131,8 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
         _islandOffsetY = ((pos?['offsetYDp'] as num?)?.toDouble() ?? 10.0)
             .clamp(0.0, 160.0);
         _liveAlertSupported = live?['supported'] == true;
+        _islandMode = (live?['mode'] as String?) ??
+            (_liveAlertSupported ? 'native_live' : 'custom_overlay');
         _liveAlertActive = live?['active'] == true;
         _liveAlertPromotedAllowed = live?['canPostPromoted'] == true;
         _hasOverlayPerm = perm;
@@ -446,91 +449,146 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
   // ----------------------------------------------------------- DYNAMIC ISLAND
 
   List<Widget> _buildIslandSection(ColorScheme cs) {
+    final useNative = _liveAlertSupported && _islandMode == 'native_live';
     return [
       if (_liveAlertSupported) ...[
         _sectionHeader(
-          'Native Live Alerts (ColorOS / Android 16)',
-          'Renders ENO directly inside your phone\'s built-in Live Alert / Dynamic Island capsule around the punch-hole camera — zero notification shade blocking.',
+          'Dynamic Island Style',
+          'Pick one consistent style for Power-button activation and background presence. Dismissing a capsule never switches your chosen mode.',
         ),
         _settingsCard(
           cs,
           children: [
-            SwitchListTile(
-              title: const Text('Use Native Live Alert Capsule'),
-              subtitle: Text(
-                _liveAlertPromotedAllowed
-                    ? 'Promoted Live Updates enabled on this phone'
-                    : 'Enable Live Updates permission below for capsule promotion',
-              ),
-              value: _liveAlertActive,
-              onChanged: (v) async {
-                if (v) {
-                  // Turn off custom overlay so only the native Live Alert appears!
-                  if (_mascot.overlayActive) {
-                    await _mascot.setAndroidFloatingOverlayEnabled(false);
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: 'native_live',
+                    label: Text('Native Live Alert'),
+                    icon: Icon(Icons.bolt_rounded, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: 'custom_overlay',
+                    label: Text('Custom Overlay'),
+                    icon: Icon(Icons.layers_outlined, size: 16),
+                  ),
+                ],
+                selected: {_islandMode},
+                onSelectionChanged: (sel) async {
+                  final next = sel.first;
+                  setState(() => _islandMode = next);
+                  await _toolsChannel
+                      .invokeMapMethod<String, dynamic>('setIslandMode', {
+                        'mode': next,
+                      })
+                      .catchError((_) => null);
+                  if (next == 'native_live') {
+                    if (_mascot.overlayActive) {
+                      await _mascot.setAndroidFloatingOverlayEnabled(false);
+                    }
+                    final res = await _toolsChannel
+                        .invokeMapMethod<String, dynamic>('startLiveAlert')
+                        .catchError((_) => null);
+                    if (mounted) {
+                      setState(() {
+                        _liveAlertActive = res?['active'] == true;
+                        _liveAlertPromotedAllowed =
+                            res?['canPostPromoted'] == true;
+                        _liveAlertNote =
+                            'Native Live Alert active — Power button & background updates stay strictly in Native mode.';
+                      });
+                    }
+                  } else {
+                    if (mounted) {
+                      setState(() {
+                        _liveAlertActive = false;
+                        _liveAlertNote = '';
+                      });
+                    }
                   }
-                  final res = await _toolsChannel
-                      .invokeMapMethod<String, dynamic>('startLiveAlert')
-                      .catchError((_) => null);
-                  if (!mounted) return;
-                  setState(() {
-                    _liveAlertActive = res?['active'] == true;
-                    _liveAlertPromotedAllowed = res?['canPostPromoted'] == true;
-                    final promotable = res?['promotable'] == true;
-                    _liveAlertNote = _liveAlertPromotedAllowed
-                        ? (promotable
-                            ? 'Live Alert capsule posted! Check around your punch-hole camera.'
-                            : 'Posted ongoing notification (system marked non-promotable).')
-                        : 'Posted! Tap "Allow Live Updates" below so ColorOS promotes ENO into the top capsule.';
-                  });
-                } else {
-                  await _toolsChannel
-                      .invokeMapMethod<String, dynamic>('stopLiveAlert')
-                      .catchError((_) => null);
-                  if (!mounted) return;
-                  setState(() {
-                    _liveAlertActive = false;
-                    _liveAlertNote = 'Native Live Alert hidden.';
-                  });
-                }
-              },
-            ),
-            if (!_liveAlertPromotedAllowed) ...[
-              _hairline(cs),
-              ListTile(
-                leading: const Icon(Icons.notifications_active_outlined, size: 20),
-                title: const Text('Allow Live Updates / Live Alerts'),
-                subtitle: const Text(
-                  'Opens Android 16 / ColorOS Live Updates permission for ENO AI',
-                ),
-                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                onTap: () async {
-                  await _toolsChannel
-                      .invokeMethod<void>('openLiveAlertSettings')
-                      .catchError((_) {});
                 },
               ),
-            ],
-            if (_liveAlertNote.isNotEmpty) ...[
+            ),
+            if (useNative) ...[
               _hairline(cs),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                child: Text(
-                  _liveAlertNote,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: cs.primary,
-                    fontWeight: FontWeight.w600,
+              SwitchListTile(
+                title: const Text('Keep Capsule Pinned Now'),
+                subtitle: Text(
+                  _liveAlertActive
+                      ? 'Visible around punch-hole camera (Dismiss hides it without changing mode)'
+                      : 'Hidden until you press Power button or toggle ON here',
+                ),
+                value: _liveAlertActive,
+                onChanged: (v) async {
+                  if (v) {
+                    final res = await _toolsChannel
+                        .invokeMapMethod<String, dynamic>('startLiveAlert')
+                        .catchError((_) => null);
+                    if (!mounted) return;
+                    setState(() {
+                      _liveAlertActive = res?['active'] == true;
+                      _liveAlertPromotedAllowed =
+                          res?['canPostPromoted'] == true;
+                      _liveAlertNote = _liveAlertPromotedAllowed
+                          ? 'Live Alert capsule pinned around your punch-hole camera.'
+                          : 'Posted! Tap "Allow Live Updates" below so ColorOS promotes ENO into the top capsule.';
+                    });
+                  } else {
+                    await _toolsChannel
+                        .invokeMapMethod<String, dynamic>('stopLiveAlert')
+                        .catchError((_) => null);
+                    if (!mounted) return;
+                    setState(() {
+                      _liveAlertActive = false;
+                      _liveAlertNote =
+                          'Capsule hidden. Native Live Alert mode stays saved for Power button.';
+                    });
+                  }
+                },
+              ),
+              if (!_liveAlertPromotedAllowed) ...[
+                _hairline(cs),
+                ListTile(
+                  leading: const Icon(
+                    Icons.notifications_active_outlined,
+                    size: 20,
+                  ),
+                  title: const Text('Allow Live Updates / Live Alerts'),
+                  subtitle: const Text(
+                    'Opens Android 16 / ColorOS Live Updates permission for ENO AI',
+                  ),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () async {
+                    await _toolsChannel
+                        .invokeMethod<void>('openLiveAlertSettings')
+                        .catchError((_) {});
+                  },
+                ),
+              ],
+              if (_liveAlertNote.isNotEmpty) ...[
+                _hairline(cs),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  child: Text(
+                    _liveAlertNote,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: cs.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ],
         ),
         const SizedBox(height: 22),
       ],
+      if (!useNative) ...[
       _sectionHeader(
         'Custom Floating Overlay Placement',
-        'Fallback custom overlay pill if you prefer ENO\'s animated pixel bear floating anywhere on screen.',
+        'Position ENO\'s animated pixel bear pill anywhere on screen — or drag it directly.',
       ),
       _settingsCard(
         cs,
@@ -716,6 +774,7 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
           ],
         ),
       ),
+      ],
     ];
   }
 
