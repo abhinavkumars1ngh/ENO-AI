@@ -70,7 +70,15 @@ class EnoAssistActivity : FlutterActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        // Start directly in compact pill bounds — eliminates initial large-card flash.
+        // Start directly in compact pill bounds (or invisible 1x1 host when Native Live Alert is active).
+        if (EnoLiveAlertManager.isActive(this)) {
+            EnoLiveAlertManager.startOrUpdate(
+                this,
+                status = "ENO · Listening...",
+                body = "Listening to you...",
+                chipText = "Listening",
+            )
+        }
         applyWindowBounds(widthDp = 232f, heightDp = 48f, focusable = false, compact = true)
     }
 
@@ -82,6 +90,14 @@ class EnoAssistActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (EnoLiveAlertManager.isActive(this)) {
+            EnoLiveAlertManager.syncIfActive(
+                this,
+                status = lastStatusLabel,
+                reply = lastReplyText,
+            )
+            return
+        }
         // Hand live state back to the persistent non-blocking overlay if active.
         EnoFloatingOverlayService.updateSharedContent(
             status = lastStatusLabel,
@@ -131,10 +147,13 @@ class EnoAssistActivity : FlutterActivity() {
         focusable: Boolean,
         compact: Boolean,
     ) {
+        val nativeLiveMode = EnoLiveAlertManager.isActive(this)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val targetW = dp(widthDp).coerceIn(dp(180f), screenW)
-        val targetH = dp(heightDp).coerceIn(dp(44f), (screenH * 0.68f).toInt())
+        // When Native ColorOS/Android 16 Live Alert is enabled, hide the custom compact
+        // pill (1x1) so ONLY the system's native punch-hole Live Alert capsule appears!
+        val targetW = if (nativeLiveMode && compact) 1 else dp(widthDp).coerceIn(dp(180f), screenW)
+        val targetH = if (nativeLiveMode && compact) 1 else dp(heightDp).coerceIn(dp(44f), (screenH * 0.68f).toInt())
 
         // Strict idempotency: skip WindowManager relayout when bounds are unchanged.
         if (targetW == lastBoundsW &&
@@ -148,19 +167,24 @@ class EnoAssistActivity : FlutterActivity() {
         lastBoundsH = targetH
         lastFocusable = focusable
         lastCompact = compact
-        Log.d(TAG, "applyWindowBounds: ${widthDp.toInt()}x${heightDp.toInt()}dp compact=$compact focusable=$focusable")
+        Log.d(TAG, "applyWindowBounds: ${widthDp.toInt()}x${heightDp.toInt()}dp compact=$compact nativeLive=$nativeLiveMode focusable=$focusable")
 
         val lp = window.attributes
         val prefs = getSharedPreferences(EnoFloatingOverlayService.PREFS_ISLAND, MODE_PRIVATE)
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         lp.width = targetW
         lp.height = targetH
-        lp.x = if (prefs.getBoolean(EnoFloatingOverlayService.KEY_USE_CUSTOM, false)) {
+        lp.x = if (!nativeLiveMode && prefs.getBoolean(EnoFloatingOverlayService.KEY_USE_CUSTOM, false)) {
             dp(prefs.getFloat(EnoFloatingOverlayService.KEY_OFFSET_X_DP, 0f))
         } else {
             0
         }
-        lp.y = computeCutoutTopY(compact)
+        lp.y = if (nativeLiveMode && !compact) {
+            // Sit cleanly below the native ColorOS Live Alert capsule when expanded
+            computeCutoutTopY(compact = false) + dp(12f)
+        } else {
+            computeCutoutTopY(compact)
+        }
         lp.dimAmount = 0f
 
         // Always keep the foreground Activity window focusable (prevents Android
@@ -227,7 +251,15 @@ class EnoAssistActivity : FlutterActivity() {
                     "handOffToOverlay" -> {
                         lastStatusLabel = call.argument<String>("status") ?: "eno."
                         lastReplyText = call.argument<String>("reply") ?: ""
-                        if (Settings.canDrawOverlays(this)) {
+                        if (EnoLiveAlertManager.isActive(this)) {
+                            EnoLiveAlertManager.syncIfActive(
+                                this,
+                                status = lastStatusLabel,
+                                reply = lastReplyText,
+                            )
+                            finish()
+                            result.success(true)
+                        } else if (Settings.canDrawOverlays(this)) {
                             EnoFloatingOverlayService.updateSharedContent(
                                 status = lastStatusLabel,
                                 reply = lastReplyText,

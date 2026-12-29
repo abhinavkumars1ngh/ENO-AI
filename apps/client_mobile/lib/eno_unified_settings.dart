@@ -688,6 +688,13 @@ class _EnoUnifiedSettingsPageState extends State<EnoUnifiedSettingsPage> {
                   if (mounted) setState(() => _hasOverlayPerm = granted);
                   if (!granted) return;
                 }
+                if (v && _liveAlertActive) {
+                  // Mutually exclusive: disable Native Live Alert when enabling custom overlay
+                  await _toolsChannel
+                      .invokeMapMethod<String, dynamic>('stopLiveAlert')
+                      .catchError((_) => null);
+                  if (mounted) setState(() => _liveAlertActive = false);
+                }
                 await _mascot.setAndroidFloatingOverlayEnabled(v);
               },
             ),
